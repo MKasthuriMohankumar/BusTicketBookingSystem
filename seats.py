@@ -1,5 +1,4 @@
-from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 
 class Passenger:
     VALID_GENDERS = ("Male", "Female", "Other")
@@ -63,7 +62,7 @@ class Bus:
         # row; [[...] * n] * rows would make every row the same list object.
         self.seats = [[Bus.AVAILABLE] * self.seats_per_row for _ in range(self.rows)]
         self.available_seats = self.total_seats
-        self.waiting_list = deque()                  
+        self.waiting_list = Queue()          # Passengers; only has people in it while the bus is full
 
     @property
     def total_seats(self):
@@ -183,11 +182,14 @@ class Ticket:
         self.booking_time = datetime.now()
         self.status = Ticket.CONFIRMED
         self.booking = None          # set by Booking; stays None for a ticket from book_ticket
+        self.refund = 0              # set when it is cancelled
 
-    def cancel(self):
+    def cancel(self, refund_percent=0):
         if self.status == Ticket.CANCELLED:
             raise ValueError(f"Ticket {self.ticket_id} is already cancelled")
         self.status = Ticket.CANCELLED
+        refund = round(self.fare * refund_percent / 100, 2)
+        self.refund = int(refund) if refund == int(refund) else refund   # 650, not 650.0
 
     def __str__(self):
         return (f"{self.ticket_id} | {self.passenger.name} | "
@@ -200,13 +202,15 @@ class Booking:
     PENDING_PAYMENT = "PENDING_PAYMENT"      # seats are held while the customer pays
     CONFIRMED = "CONFIRMED"
     PAYMENT_FAILED = "PAYMENT_FAILED"        # seats have been released
+    CANCELLED = "CANCELLED"                  # was paid, then every ticket was cancelled
 
     # State machine: status -> the statuses it may move to. An empty set means a final state.
     # set(), not {}: {} is an empty dict.
     ALLOWED_MOVES = {
         PENDING_PAYMENT: {CONFIRMED, PAYMENT_FAILED},
-        CONFIRMED: set(),                    # Phase 9 adds cancelling
+        CONFIRMED: {CANCELLED},
         PAYMENT_FAILED: set(),
+        CANCELLED: set(),
     }
     counter = 5000
 
@@ -254,6 +258,25 @@ class Booking:
             if ticket.status == Ticket.CONFIRMED:
                 ticket.cancel()
                 self.bus.free_seat(ticket.seat_label)
+
+    def cancel(self, refund_percent):
+        # Returns the refund for the tickets cancelled now. _move_to comes first, as in fail_payment.
+        self._move_to(Booking.CANCELLED)
+        refund = 0
+        for ticket in self.tickets:
+            if ticket.status == Ticket.CONFIRMED:    # one cancelled earlier has already had its refund
+                ticket.cancel(refund_percent)
+                self.bus.free_seat(ticket.seat_label)
+                refund += ticket.refund
+        return refund
+
+    def confirmed_seats(self):
+        return [ticket.seat_label for ticket in self.tickets if ticket.status == Ticket.CONFIRMED]
+
+    @property
+    def refund_amount(self):
+        # Everything refunded so far. Added up from the tickets, so the two can't disagree.
+        return sum(ticket.refund for ticket in self.tickets)
 
     @property
     def total_fare(self):
@@ -411,6 +434,76 @@ class Stack:
         return self._items[:]        # oldest first, O(n); a copy, so the caller can't change the stack
 
 
+class Node:
+    # One link in the chain: a value, and a pointer to the node behind it.
+    def __init__(self, value):
+        self.value = value
+        self.next = None             # None means this is the last node
+
+
+class Queue:
+    # First in, first out, on a singly linked list: join at the tail, leave from the head.
+    # Always true: head and tail are both None (empty), or both are nodes and tail.next is None.
+
+    def __init__(self):
+        self._head = None            # front: the next to leave
+        self._tail = None            # back: the last to join
+        self._size = 0
+
+    def enqueue(self, value):
+        node = Node(value)
+        if self.is_empty():
+            self._head = node        # the only node is both the front and the back
+        else:
+            self._tail.next = node   # link it behind the old tail, before tail moves
+        self._tail = node
+        self._size += 1
+
+    def dequeue(self):
+        if self.is_empty():
+            raise IndexError("Cannot dequeue from an empty queue")
+        value = self._head.value
+        self._head = self._head.next     # no items shift: only this pointer moves, O(1)
+        if self._head is None:
+            self._tail = None        # that was the last item, so tail must not keep the removed node
+        self._size -= 1
+        return value
+
+    def peek(self):
+        if self.is_empty():
+            raise IndexError("Cannot peek at an empty queue")
+        return self._head.value
+
+    def is_empty(self):
+        return self._head is None
+
+    def __len__(self):
+        return self._size            # O(1): stored, because counting would walk every node
+
+    def __iter__(self):
+        # yield hands over one value and pauses here until the next is asked for.
+        node = self._head
+        while node is not None:
+            yield node.value
+            node = node.next
+
+    def remove(self, value):
+        # Removes the first match, O(n). A node has no pointer backwards, so keep the previous one as we walk.
+        previous, node = None, self._head
+        while node is not None and node.value != value:
+            previous, node = node, node.next
+        if node is None:
+            raise ValueError(f"{value} is not in the queue")
+
+        if previous is None:
+            self._head = node.next       # removing the head
+        else:
+            previous.next = node.next    # skip over the node
+        if node is self._tail:
+            self._tail = previous        # removing the tail; previous is None if it was the only item
+        self._size -= 1
+
+
 class SeatSelection:
     # One customer choosing seats on one bus. Picks are only a choice: nothing is booked here.
 
@@ -453,12 +546,15 @@ class BusTicketBooking:
         "time": lambda bus: bus.departure,
         "fare": lambda bus: (bus.fare, bus.departure),   # same fare: earlier bus first
     }
+    # (at least this many hours before departure, refund percent). Checked in order, so longest first.
+    REFUND_RULES = [(24, 100), (6, 50), (0, 0)]
 
     def __init__(self):
         self.buses = []              # keeps the order buses were added, for displaying
         self.buses_by_number = {}    # bus_number -> Bus, for O(1) lookup
         self.tickets = {}            # ticket_id -> Ticket
         self.bookings = {}           # booking_id -> Booking
+        self.bookings_by_phone = {}  # contact phone -> [Booking, ...], oldest first
         self.payments = {}           # payment_id -> Payment, failed ones included
         self.trip_index = {}         # (source, destination, date) -> [Bus, ...]
 
@@ -597,7 +693,17 @@ class BusTicketBooking:
         for ticket in tickets:
             self.tickets[ticket.ticket_id] = ticket
         self.bookings[booking.booking_id] = booking
+        # The contact phone is the first passenger's, as on the e-ticket. Passenger has already stripped it.
+        self.bookings_by_phone.setdefault(passengers[0].phone_number, []).append(booking)
         return booking
+
+    def my_bookings(self, phone):
+        # Every booking made with this contact phone, newest first, whatever its status.
+        if not isinstance(phone, str):
+            raise TypeError("Phone number must be text")
+        # get, not setdefault: a search must not add empty keys. [::-1] makes a new, reversed list,
+        # so the caller can't change the index.
+        return self.bookings_by_phone.get(phone.strip(), [])[::-1]
 
     def pay(self, booking_id, method, confirm):
         # Simulated payment: confirm=True means it went through, False means it failed or was cancelled.
@@ -609,6 +715,7 @@ class BusTicketBooking:
             raise TypeError("confirm must be True or False")
 
         payment = Payment(booking, method)            # raises if not PENDING_PAYMENT or a bad method
+        freed = [] if confirm else booking.confirmed_seats()   # read now: fail_payment cancels the tickets
         if confirm:
             booking.confirm_payment()
             payment.status = Payment.SUCCESS
@@ -617,20 +724,88 @@ class BusTicketBooking:
             booking.fail_payment()                    # changes the status first, then releases the seats
             payment.status = Payment.FAILED
         self.payments[payment.payment_id] = payment
+        self._offer_seats(booking.bus, freed)
         return payment                                # a failed payment is a result, not an error
 
+    def _offer_seats(self, bus, seats):
+        # Gives each freed seat to the next person waiting, as a new booking they still have to pay for.
+        for seat in seats:
+            if bus.waiting_list.is_empty() or bus.has_departed():
+                return
+            selection = SeatSelection(bus)
+            selection.pick(seat)
+            self.book_selection(selection, [bus.waiting_list.peek()])
+            bus.waiting_list.dequeue()                # only after booking worked, so an error can't lose them
+
+    def join_waiting_list(self, bus_number, passenger):
+        # Returns the passenger's position in the queue, counting from 1.
+        bus = self.get_bus(bus_number)
+        if not isinstance(passenger, Passenger):
+            raise TypeError("passenger must be a Passenger")
+        self._check_not_departed(bus)
+        if bus.available_seats > 0:
+            raise ValueError(f"Bus {bus.bus_number} still has {bus.available_seats} seat(s) available")
+        if any(waiting.phone_number == passenger.phone_number for waiting in bus.waiting_list):   # O(n)
+            raise ValueError(f"This phone number is already on the waiting list for bus {bus.bus_number}")
+        bus.waiting_list.enqueue(passenger)
+        return len(bus.waiting_list)
+
+    def leave_waiting_list(self, bus_number, phone):
+        # Returns the Passenger who left.
+        bus = self.get_bus(bus_number)
+        if not isinstance(phone, str):
+            raise TypeError("Phone number must be text")
+        for passenger in bus.waiting_list:
+            if passenger.phone_number == phone.strip():
+                bus.waiting_list.remove(passenger)    # safe while looping only because we return at once
+                return passenger
+        raise ValueError(f"This phone number is not on the waiting list for bus {bus.bus_number}")
+
+    @staticmethod
+    def refund_percent(time_left):
+        # Takes the time left rather than a bus, so tests can try any value without waiting.
+        hours_left = time_left.total_seconds() / 3600
+        for hours, percent in BusTicketBooking.REFUND_RULES:
+            if hours_left >= hours:
+                return percent
+        raise ValueError("No refund: the bus has already departed")
+
+    def _refund_percent_now(self, bus):
+        self._check_not_departed(bus)
+        return self.refund_percent(bus.departure - datetime.now())
+
+    def cancel_booking(self, booking_id):
+        # Cancels every ticket still confirmed and returns the refund for them.
+        booking = self.bookings.get(booking_id)
+        if booking is None:
+            raise ValueError(f"Booking {booking_id} not found")
+        percent = self._refund_percent_now(booking.bus)   # raises if departed, before anything changes
+        freed = booking.confirmed_seats()                 # read now: cancel() leaves none confirmed
+        refund = booking.cancel(percent)                  # raises unless the booking is CONFIRMED
+        self._offer_seats(booking.bus, freed)
+        return refund
+
     def cancel_ticket(self, ticket_id):
+        # Returns the ticket; ticket.refund holds what it earned.
         ticket = self.tickets.get(ticket_id)
         if ticket is None:
             raise ValueError(f"Ticket {ticket_id} not found")
+        booking = ticket.booking
         # The payment charges for every ticket in the booking, so none may be dropped before it's paid.
-        if ticket.booking is not None and ticket.booking.status == Booking.PENDING_PAYMENT:
-            raise ValueError(f"Ticket {ticket_id} can't be cancelled until booking "
-                             f"{ticket.booking.booking_id} is paid")
+        if booking is not None and booking.status == Booking.PENDING_PAYMENT:
+            raise ValueError(f"Ticket {ticket_id} can't be cancelled until booking {booking.booking_id} is paid")
+        percent = self._refund_percent_now(ticket.bus)
+        if booking is None:
+            percent = 0              # from book_ticket: no payment was taken, so there is nothing to refund
+
         # cancel() must come first: it rejects a ticket that is already cancelled, whose
         # seat may now belong to someone else. Freeing first would take their seat away.
-        ticket.cancel()
+        ticket.cancel(percent)
         ticket.bus.free_seat(ticket.seat_label)
+        # That was the last confirmed ticket, so nothing is left of the booking.
+        if booking is not None and all(t.status == Ticket.CANCELLED for t in booking.tickets):
+            booking._move_to(Booking.CANCELLED)
+        self._offer_seats(ticket.bus, [ticket.seat_label])
         return ticket
 
 
@@ -1052,7 +1227,7 @@ bus.free_seat("3A")
 system.book_ticket("TN50", hari, "3A")                # another customer takes the freed seat
 partly.fail_payment()
 check("failure doesn't free a seat that was resold", (bus.is_available("3A"), bus.is_available("3B")), (False, True))
-check("every status has an entry in the table", set(Booking.ALLOWED_MOVES), {"PENDING_PAYMENT", "CONFIRMED", "PAYMENT_FAILED"})
+check("every status has an entry in the table", set(Booking.ALLOWED_MOVES), {"PENDING_PAYMENT", "CONFIRMED", "PAYMENT_FAILED", "CANCELLED"})
 
 # --- Payment tests ---
 print()
@@ -1217,3 +1392,195 @@ check("a ticket without a booking can still be cancelled", (single.status, bus.a
 unpaid = hold("3A", "3B")
 system.pay(unpaid.booking_id, "UPI", False)
 check("a failed payment still releases every seat", (unpaid.status, bus.available_seats), ("PAYMENT_FAILED", 11))
+
+# --- Queue tests ---
+print()
+
+def make_queue(*values):
+    queue = Queue()
+    for value in values:
+        queue.enqueue(value)
+    return queue
+
+def state(queue):
+    # The values, the size, and the values at head and tail (None if there is no node).
+    head, tail = queue._head, queue._tail
+    return list(queue), len(queue), head and head.value, tail and tail.value
+
+EMPTY = ([], 0, None, None)
+queue = Queue()
+check("new queue is empty", (queue.is_empty(), state(queue)), (True, EMPTY))
+check("dequeue on empty raises IndexError", error_name(queue.dequeue), "IndexError")
+check("peek on empty raises IndexError", error_name(queue.peek), "IndexError")
+check("remove on empty raises ValueError", error_name(queue.remove, "A"), "ValueError")
+queue.enqueue("A")
+check("first enqueue sets head and tail to the same node", (queue._head is queue._tail, state(queue)), (True, (["A"], 1, "A", "A")))
+check("dequeue the last item clears head and tail", (queue.dequeue(), state(queue)), ("A", EMPTY))
+queue.enqueue("B")
+check("can be reused after emptying", state(queue), (["B"], 1, "B", "B"))
+
+queue = make_queue("A", "B", "C")
+check("peek returns the front and keeps it", (queue.peek(), len(queue)), ("A", 3))
+check("iterating twice gives the same values", (list(queue), list(queue)), (["A", "B", "C"], ["A", "B", "C"]))
+check("dequeue is first in, first out", [queue.dequeue() for _ in range(3)], ["A", "B", "C"])
+
+for value, expected in [("A", (["B", "C", "D"], 3, "B", "D")),      # head
+                        ("B", (["A", "C", "D"], 3, "A", "D")),      # middle
+                        ("C", (["A", "B", "D"], 3, "A", "D"))]:     # tail
+    queue = make_queue("A", "B", "C")
+    queue.remove(value)
+    queue.enqueue("D")                                # would be lost if tail were wrong
+    check(f"remove {value} from A B C, then enqueue D", state(queue), expected)
+queue = make_queue("A")
+queue.remove("A")
+check("remove the only item clears head and tail", state(queue), EMPTY)
+queue = make_queue("A", "B", "A")
+queue.remove("A")
+check("remove takes only the first match", state(queue), (["B", "A"], 2, "B", "A"))
+check("remove a missing value raises ValueError", error_name(queue.remove, "Z"), "ValueError")
+check("the failed remove changed nothing", state(queue), (["B", "A"], 2, "B", "A"))
+
+# --- My bookings tests ---
+print()
+system = BusTicketBooking()
+bus = Bus("TN95", "Chennai", "Madurai", "20-12-2099", "21:00", 650, 3, 4)   # hold() uses this system and bus
+system.add_bus(bus)
+older = hold("1A", "1B")                              # Asha is the first passenger, Hari the second
+newer = hold("1C")
+selection = SeatSelection(bus)
+selection.pick("2A")
+haris = system.book_selection(selection, [hari])
+
+check("newest booking comes first", system.my_bookings(asha.phone_number) == [newer, older], True)
+check("spaces around the phone are ignored", system.my_bookings(f" {asha.phone_number} ") == [newer, older], True)
+check("only the first passenger's phone is used", system.my_bookings(hari.phone_number) == [haris], True)
+check("unknown phone returns []", system.my_bookings("9999999999"), [])
+check("a phone that isn't text is rejected", error_name(system.my_bookings, 9686525475), "TypeError")
+system.my_bookings(asha.phone_number).clear()
+check("clearing the result doesn't affect the index", len(system.my_bookings(asha.phone_number)), 2)
+
+selection = SeatSelection(bus)
+selection.pick("3A")
+selection.pick("3B")
+system.book_ticket("TN95", hari, "3B")                # someone else takes the second seat
+check("a booking that fails is not indexed", (error_name(system.book_selection, selection, [ravi, hari]), system.my_bookings(ravi.phone_number)), ("ValueError", []))
+check("searches and failures added no keys", len(system.bookings_by_phone), 2)
+system.pay(newer.booking_id, "UPI", False)
+check("a booking whose payment failed is still listed", [b.status for b in system.my_bookings(asha.phone_number)], ["PAYMENT_FAILED", "PENDING_PAYMENT"])
+
+# --- Cancellation and refund tests ---
+print()
+second = timedelta(seconds=1)
+for time_left, expected in [(timedelta(days=3), 100), (timedelta(hours=24), 100), (timedelta(hours=24) - second, 50),
+                            (timedelta(hours=6), 50), (timedelta(hours=6) - second, 0), (second, 0)]:
+    check(f"{time_left} before departure refunds {expected}%", BusTicketBooking.refund_percent(time_left), expected)
+check("no refund rule after departure", error_name(BusTicketBooking.refund_percent, -second), "ValueError")
+
+system = BusTicketBooking()
+bus = Bus("TN96", "Chennai", "Madurai", "20-12-2099", "21:00", 650, 3, 4)   # hold() uses this system and bus
+system.add_bus(bus)
+
+def leaves_in(hours):
+    bus.departure = datetime.now() + timedelta(hours=hours)
+
+def buy(*labels):
+    booking = hold(*labels)
+    system.pay(booking.booking_id, "UPI", True)
+    return booking
+
+leaves_in(48)
+booking = buy("1A", "1B")
+check("over 24 hours: full refund", system.cancel_booking(booking.booking_id), 1300)
+check("booking is cancelled and stores the refund", (booking.status, booking.refund_amount), ("CANCELLED", 1300))
+check("its tickets are cancelled and seats freed", ([t.status for t in booking.tickets], bus.available_seats), (["CANCELLED", "CANCELLED"], 12))
+other = buy("1A")                                     # another customer takes a freed seat
+check("cancelling twice is rejected", error_name(system.cancel_booking, booking.booking_id), "ValueError")
+check("the new customer keeps the seat", (bus.is_available("1A"), booking.refund_amount), (False, 1300))
+check("a cancelled booking has no e-ticket", error_name(format_e_ticket, booking), "ValueError")
+check("unknown booking is rejected", error_name(system.cancel_booking, "BKG9999"), "ValueError")
+
+pending = hold("2A")
+check("an unpaid booking can't be cancelled", (error_name(system.cancel_booking, pending.booking_id), pending.status), ("ValueError", "PENDING_PAYMENT"))
+system.pay(pending.booking_id, "UPI", False)
+check("nor can one whose payment failed", error_name(system.cancel_booking, pending.booking_id), "ValueError")
+
+leaves_in(10)
+check("6 to 24 hours: half refund", system.cancel_booking(buy("2A", "2B").booking_id), 650)
+leaves_in(3)
+booking = buy("2A")
+check("under 6 hours: cancelled, but no refund", (system.cancel_booking(booking.booking_id), booking.status), (0, "CANCELLED"))
+
+leaves_in(48)
+booking = buy("3A", "3B")
+one, two = booking.tickets
+check("one ticket is refunded alone", system.cancel_ticket(one.ticket_id).refund, 650)
+check("the booking stays confirmed", (booking.status, two.status, booking.refund_amount), ("CONFIRMED", "CONFIRMED", 650))
+check("the same ticket can't be refunded twice", (error_name(system.cancel_ticket, one.ticket_id), booking.refund_amount), ("ValueError", 650))
+leaves_in(10)
+check("cancel_booking refunds only what was left, at today's rate", system.cancel_booking(booking.booking_id), 325)
+check("the booking stores both refunds", booking.refund_amount, 975)
+
+leaves_in(48)
+booking = buy("3A", "3B")
+for ticket in booking.tickets:
+    system.cancel_ticket(ticket.ticket_id)
+check("cancelling the last ticket cancels the booking", (booking.status, booking.refund_amount), ("CANCELLED", 1300))
+single = system.book_ticket("TN96", hari, "3A")
+check("a ticket that was never paid for has no refund", system.cancel_ticket(single.ticket_id).refund, 0)
+
+booking = buy("3A")
+leaves_in(-1)
+check("a departed booking can't be cancelled", error_message(system.cancel_booking, booking.booking_id), "Bus TN96 has already departed")
+check("nor can one of its tickets", error_message(system.cancel_ticket, booking.tickets[0].ticket_id), "Bus TN96 has already departed")
+check("the rejected cancels changed nothing", (booking.status, booking.refund_amount, bus.is_available("3A")), ("CONFIRMED", 0, False))
+
+# --- Waiting list tests ---
+print()
+system = BusTicketBooking()
+bus = Bus("TN97", "Chennai", "Madurai", "20-12-2099", "21:00", 650, 1, 3)   # hold() uses this system and bus
+system.add_bus(bus)
+w1, w2, w3, w4 = make_passengers([(f"Waiter{n}", 30, "Other", f"900000010{n}") for n in (1, 2, 3, 4)])
+
+def waiting():
+    return [passenger.name for passenger in bus.waiting_list]
+
+def latest(passenger):
+    # The seat and status of the passenger's newest booking, or None if they have none.
+    bookings = system.my_bookings(passenger.phone_number)
+    return (bookings[0].tickets[0].seat_label, bookings[0].status) if bookings else None
+
+pair = buy("1A", "1B")
+check("joining a bus that isn't full is rejected", error_message(system.join_waiting_list, "TN97", w1), "Bus TN97 still has 1 seat(s) available")
+single = buy("1C")
+check("joining a full bus returns your position", [system.join_waiting_list("tn97", w) for w in (w1, w2, w3, w4)], [1, 2, 3, 4])
+same_phone = Passenger("Someone Else", 50, "Female", w2.phone_number)
+check("a duplicate phone is rejected", error_name(system.join_waiting_list, "TN97", same_phone), "ValueError")
+check("a non-Passenger is rejected", error_name(system.join_waiting_list, "TN97", "Waiter1"), "TypeError")
+check("the rejected joins changed nothing", waiting(), ["Waiter1", "Waiter2", "Waiter3", "Waiter4"])
+
+check("leaving from the middle", (system.leave_waiting_list("TN97", f" {w3.phone_number} ").name, waiting()), ("Waiter3", ["Waiter1", "Waiter2", "Waiter4"]))
+check("leaving when not on the list is rejected", error_name(system.leave_waiting_list, "TN97", w3.phone_number), "ValueError")
+check("they can join again, at the back", (system.join_waiting_list("TN97", w3), waiting()), (4, ["Waiter1", "Waiter2", "Waiter4", "Waiter3"]))
+
+system.cancel_ticket(single.tickets[0].ticket_id)
+check("cancel_ticket gives the seat to the first person, unpaid", latest(w1), ("1C", "PENDING_PAYMENT"))
+check("the second person is still waiting", (waiting(), latest(w2)), (["Waiter2", "Waiter4", "Waiter3"], None))
+check("the bus is still full", bus.available_seats, 0)
+
+w1_booking = system.my_bookings(w1.phone_number)[0]
+system.pay(w1_booking.booking_id, "UPI", False)
+check("a failed payment passes the seat to the next person", (w1_booking.status, latest(w2), waiting()), ("PAYMENT_FAILED", ("1C", "PENDING_PAYMENT"), ["Waiter4", "Waiter3"]))
+system.pay(system.my_bookings(w2.phone_number)[0].booking_id, "UPI", True)
+check("paying confirms their booking and moves nobody", (latest(w2), waiting()), (("1C", "CONFIRMED"), ["Waiter4", "Waiter3"]))
+
+check("cancelling still returns the refund", system.cancel_booking(pair.booking_id), 1300)
+check("two freed seats go to two people, in order", (latest(w4), latest(w3), waiting()), (("1A", "PENDING_PAYMENT"), ("1B", "PENDING_PAYMENT"), []))
+system.pay(system.my_bookings(w3.phone_number)[0].booking_id, "UPI", False)
+check("with nobody waiting, the seat becomes available", (bus.is_available("1B"), bus.available_seats), (True, 1))
+
+hold("1B")
+system.join_waiting_list("TN97", w1)
+leaves_in(-1)
+system.pay(system.my_bookings(w4.phone_number)[0].booking_id, "UPI", False)
+check("no seat is offered on a departed bus", (waiting(), bus.available_seats), (["Waiter1"], 1))
+check("joining a departed bus is rejected", error_message(system.join_waiting_list, "TN97", w2), "Bus TN97 has already departed")
