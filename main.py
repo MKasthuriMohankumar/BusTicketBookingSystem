@@ -1,11 +1,11 @@
+"""The menu: asks questions, calls BusTicketBooking and prints the results. Start with: py main.py"""
 import sys
 from datetime import datetime, timedelta
 
-from booking_system import (Booking, Bus, BusTicketBooking, Passenger, Payment, SeatSelection, format_e_ticket,
-                            make_passengers)
+from booking_system import BusTicketBooking
+from models import Booking, Bus, Passenger, Payment, SeatSelection, format_e_ticket, make_passengers
 
-# For the demo only: this is NOT real security. Anyone who can read this file can read the PIN.
-# A real app would store only a salted hash of it, limit the attempts and give each admin their own login.
+# For the demo only: NOT real security. Anyone who can read this file can read the PIN.
 ADMIN_PIN = "1234"
 
 
@@ -23,7 +23,7 @@ def ask_text(prompt, input_func=input):
 def ask_int(prompt, low, high, input_func=input):
     while True:
         try:
-            number = int(input_func(prompt))     # ValueError for "abc", "2.5" and ""
+            number = int(input_func(prompt))
         except ValueError:
             print("Please enter a whole number.")
             continue
@@ -44,12 +44,11 @@ def ask_choice(prompt, options, input_func=input):
 
 
 def ask_yes_no(prompt, input_func=input):
-    # Returns a real bool, which is what BusTicketBooking.pay needs.
     return ask_choice(f"{prompt} (y/n): ", ("y", "n"), input_func) == "y"
 
 
 def ask_checked(prompt, check, input_func=input):
-    # check raises a ValueError for a bad answer. The rules stay in the classes, so there is only one copy.
+    # check raises ValueError for a bad answer, so the rules stay in one place: the classes.
     while True:
         text = input_func(prompt).strip()
         try:
@@ -71,7 +70,12 @@ def ask_phone(prompt, input_func=input):
     return ask_checked(prompt, Passenger.check_phone, input_func)
 
 
-# --- Customer flows: ask, call a BusTicketBooking method, show the result ---
+def print_numbered(items, indent=""):
+    for number, item in enumerate(items, start=1):
+        print(f"{indent}{number}. {item}")
+
+
+# --- Customer flows ---
 # Every flow takes (system, input_func), so run_menu can call any of them the same way.
 
 def search_flow(system, input_func=input):
@@ -85,12 +89,11 @@ def search_flow(system, input_func=input):
         return
 
     print()
-    for number, bus in enumerate(trips, start=1):
-        print(f"{number}. {bus}")
+    print_numbered(trips)
     number = ask_int("Choose a bus (0 to go back): ", 0, len(trips), input_func)
     if number == 0:
         return
-    bus = trips[number - 1]                  # the list counts from 1, indexes from 0
+    bus = trips[number - 1]
     if bus.available_seats == 0:
         offer_waiting_list(system, bus, input_func)
     else:
@@ -108,7 +111,6 @@ def offer_waiting_list(system, bus, input_func=input):
 
 
 def book_flow(system, bus, input_func=input):
-    # Nothing is held until book_selection, so leaving before then needs no clean-up.
     selection = pick_seats(bus, input_func)
     seats = selection.seats()
     if not seats:
@@ -142,7 +144,7 @@ def pick_seats(bus, input_func=input):
         command = ask_text("Seat to pick (e.g. 1A), u = undo, d = done: ", input_func).lower()
         if command == "d":
             return selection
-        # Caught here, not in run_menu: one bad seat must not lose the seats already picked.
+        # Caught here, not in run_menu, so one bad seat doesn't lose the seats already picked.
         try:
             if command == "u":
                 print(f"Removed {selection.undo()}.")
@@ -154,7 +156,6 @@ def pick_seats(bus, input_func=input):
 
 
 def ask_passenger(input_func=input):
-    # In the order make_passengers expects.
     return (ask_text("Name: ", input_func),
             ask_int("Age: ", 1, 120, input_func),
             ask_choice(f"Gender ({'/'.join(Passenger.VALID_GENDERS)}): ", Passenger.VALID_GENDERS, input_func),
@@ -162,7 +163,7 @@ def ask_passenger(input_func=input):
 
 
 def pay_for(system, booking, input_func=input):
-    # Simulated: only the name of the method is asked for, never card or UPI details.
+    # Simulated: asks only for the name of the method, never card or UPI details.
     print(f"To pay: ₹{booking.total_fare}")
     method = ask_choice(f"Pay by ({'/'.join(Payment.VALID_METHODS)}): ", Payment.VALID_METHODS, input_func)
     payment = system.pay(booking.booking_id, method, ask_yes_no("Confirm payment?", input_func))
@@ -221,15 +222,14 @@ def cheapest_buses_flow(system, input_func=input):
     buses = system.cheapest_buses(count)
     if not buses:
         print("No buses available.")
-    for number, bus in enumerate(buses, start=1):
-        print(f"{number}. {bus}")
+    print_numbered(buses)
 
 
 def plan_route_flow(system, input_func=input):
     source = ask_text("From: ", input_func)
     destination = ask_text("To: ", input_func)
     fewest = system.fewest_changes(source, destination)
-    if not fewest:                           # both searches use the same graph, so neither would find one
+    if not fewest:                           # then cheapest_route wouldn't find one either
         print("No route found, even with changes.")
         return
     cheapest, total = system.cheapest_route(source, destination)
@@ -242,9 +242,8 @@ def plan_route_flow(system, input_func=input):
 
 def show_route(title, buses, total):
     print(f"\n{title}: {len(buses)} bus(es), total ₹{total}")
-    for number, bus in enumerate(buses, start=1):
-        print(f"  {number}. {bus}")
-    # Certain even without arrival times: a bus can't be caught if it leaves no later than the one before it.
+    print_numbered(buses, indent="  ")
+    # Certain even without arrival times: you can't catch a bus that leaves no later than your first one.
     for first, second in zip(buses, buses[1:]):
         if second.departure <= first.departure:
             print(f"  Not possible as shown: {second.bus_number} leaves before {first.bus_number} can arrive.")
@@ -276,12 +275,10 @@ def view_bus_flow(system, input_func=input):
     print(bus)
     bus.display_seats()
     print(f"Waiting list: {len(bus.waiting_list)}")
-    for position, passenger in enumerate(bus.waiting_list, start=1):
-        print(f"  {position}. {passenger}")
+    print_numbered(bus.waiting_list, indent="  ")
 
 
 # --- Menus: option -> (label, function). A new option is one new line. ---
-# search_flow, not search_flow(): the table stores the function itself, to be called later.
 
 def customer_flow(system, input_func=input):
     run_menu("Customer", CUSTOMER_MENU, system, input_func)
@@ -315,7 +312,6 @@ MAIN_MENU = {
 
 
 def run_menu(title, menu, system, input_func=input, exit_label="Back"):
-    # Works for any menu table. Returns when the user chooses 0.
     while True:
         print(f"\n=== {title} ===")
         for option, (label, _) in menu.items():
@@ -325,8 +321,7 @@ def run_menu(title, menu, system, input_func=input, exit_label="Back"):
         choice = ask_choice("Choose: ", [*menu, "0"], input_func)
         if choice == "0":
             return
-        _, action = menu[choice]             # one lookup, O(1)
-        # Around one action, not the whole program: an error ends that action, and the loop carries on.
+        _, action = menu[choice]             # dispatch table: one O(1) lookup instead of an if chain
         try:
             action(system, input_func)
         except (ValueError, TypeError) as e:

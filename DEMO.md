@@ -7,7 +7,7 @@ IDs such as `BKG5001` are right only if you start fresh and follow the steps in 
 
 ## Before you start
 
-- Run `py test_booking_system.py` and check that no line says `FAIL`.
+- Run `py -m pytest` and check that it says `passed`, with no failures. (To install it once: `py -m pip install pytest`.)
 - Widen the terminal so that an e-ticket fits, and check that ₹ is displayed.
 - Practise step 6 once: press Ctrl+C in your own terminal.
 
