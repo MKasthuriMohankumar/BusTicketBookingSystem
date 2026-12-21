@@ -216,6 +216,40 @@ def leave_waiting_list_flow(system, input_func=input):
     print(f"{passenger.name} has left the waiting list.")
 
 
+def cheapest_buses_flow(system, input_func=input):
+    count = ask_int("How many buses to show (1-20): ", 1, 20, input_func)
+    buses = system.cheapest_buses(count)
+    if not buses:
+        print("No buses available.")
+    for number, bus in enumerate(buses, start=1):
+        print(f"{number}. {bus}")
+
+
+def plan_route_flow(system, input_func=input):
+    source = ask_text("From: ", input_func)
+    destination = ask_text("To: ", input_func)
+    fewest = system.fewest_changes(source, destination)
+    if not fewest:                           # both searches use the same graph, so neither would find one
+        print("No route found, even with changes.")
+        return
+    cheapest, total = system.cheapest_route(source, destination)
+    show_route("Fewest buses", fewest, sum(bus.fare for bus in fewest))
+    show_route("Cheapest", cheapest, total)
+    if len(fewest) > 1 or len(cheapest) > 1:
+        print("\nArrival times aren't stored, so check that each connection is possible.")
+    print("To book, use 'Search and book' for each bus.")
+
+
+def show_route(title, buses, total):
+    print(f"\n{title}: {len(buses)} bus(es), total ₹{total}")
+    for number, bus in enumerate(buses, start=1):
+        print(f"  {number}. {bus}")
+    # Certain even without arrival times: a bus can't be caught if it leaves no later than the one before it.
+    for first, second in zip(buses, buses[1:]):
+        if second.departure <= first.departure:
+            print(f"  Not possible as shown: {second.bus_number} leaves before {first.bus_number} can arrive.")
+
+
 # --- Admin flows ---
 
 def add_bus_flow(system, input_func=input):
@@ -266,6 +300,8 @@ CUSTOMER_MENU = {
     "4": ("Cancel a booking", cancel_booking_flow),
     "5": ("Cancel one ticket", cancel_ticket_flow),
     "6": ("Leave a waiting list", leave_waiting_list_flow),
+    "7": ("Cheapest buses", cheapest_buses_flow),
+    "8": ("Plan a route (with changes)", plan_route_flow),
 }
 ADMIN_MENU = {
     "1": ("Add a bus", add_bus_flow),
@@ -306,12 +342,17 @@ def load_sample_data(system):
 
     soon = now + timedelta(hours=12)         # always in the 50% refund band
     for details in [
+        # TN01 to TN06 are the buses in the manual test plan: travel day is today + 2.
         ("TN01", "Chennai", "Madurai", day(2), "21:00", 650, 10, 4),
-        ("TN02", "Chennai", "Madurai", day(2), "09:00", 800, 8, 4),
-        ("TN03", "Chennai", "Madurai", day(3), "22:30", 600, 10, 4),
-        ("TN04", "Chennai", "Coimbatore", day(2), "23:00", 900, 12, 4),
-        ("TN05", "Bengaluru", "Chennai", soon.strftime(Bus.DATE_FORMAT), soon.strftime(Bus.TIME_FORMAT), 750, 10, 4),
+        ("TN02", "Chennai", "Madurai", day(2), "06:30", 800, 10, 4),
+        ("TN03", "Chennai", "Madurai", day(2), "23:00", 650, 10, 4),     # same fare as TN01: ties sort by time
+        ("TN04", "Chennai", "Coimbatore", day(2), "22:30", 750, 12, 4),
+        ("TN05", "Madurai", "Chennai", day(3), "20:00", 650, 10, 4),
         ("TN06", "Salem", "Erode", day(2), "08:00", 120, 1, 2),     # two seats: easy to fill for the waiting list
+        # Changing at Trichy costs 550, less than any direct bus to Madurai: fewest buses and cheapest differ.
+        ("TN21", "Chennai", "Trichy", day(2), "07:00", 300, 10, 4),
+        ("TN22", "Trichy", "Madurai", day(2), "16:00", 250, 10, 4),
+        ("TN30", "Bengaluru", "Chennai", soon.strftime(Bus.DATE_FORMAT), soon.strftime(Bus.TIME_FORMAT), 750, 10, 4),
     ]:
         system.add_bus(Bus(*details))
 
@@ -321,7 +362,7 @@ def main(input_func=input):
     load_sample_data(system)
     print("Sample buses loaded. Try one of these searches:")
     for bus in system.buses:
-        print(f"  {bus.source} to {bus.destination} on {bus.departure.strftime(Bus.DATE_FORMAT)}")
+        print(f"  {bus.bus_number}: {bus.source} to {bus.destination} on {bus.departure.strftime(Bus.DATE_FORMAT)}")
     try:
         run_menu("Bus Ticket Booking", MAIN_MENU, system, input_func, exit_label="Exit")
     except (EOFError, KeyboardInterrupt):    # Ctrl+Z or Ctrl+C: leave politely, not with a traceback

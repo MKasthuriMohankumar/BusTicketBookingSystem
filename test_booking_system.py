@@ -1,4 +1,6 @@
 # Run with: py test_booking_system.py   Every line should say PASS; the older checkpoints print results to read.
+import heapq
+import random
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from io import StringIO
@@ -894,8 +896,8 @@ check("a departed bus is not offered", "No buses found" in customer(*SEARCH), Tr
 print()
 system = BusTicketBooking()
 load_sample_data(system)
-check("sample data: 6 buses, none departed", (len(system.buses), any(b.has_departed() for b in system.buses)), (6, False))
-check("one sample bus is tiny, one is in the 50% refund band", (min(b.total_seats for b in system.buses), system.current_refund_percent(system.get_bus("TN05"))), (2, 50))
+check("sample data: 9 buses, none departed", (len(system.buses), any(b.has_departed() for b in system.buses)), (9, False))
+check("one sample bus is tiny, one is in the 50% refund band", (min(b.total_seats for b in system.buses), system.current_refund_percent(system.get_bus("TN30"))), (2, 50))
 _, printed, unused = run_scripted(run_menu, "Main", MAIN_MENU, system, answers=[
     "2", "0000",                                                         # wrong PIN: back to the main menu
     "2", ADMIN_PIN,
@@ -904,7 +906,7 @@ _, printed, unused = run_scripted(run_menu, "Main", MAIN_MENU, system, answers=[
     "1", "KA02", "Mysuru", "Hosur", "01-01-2020", "10:00", "300", "2", "2",   # in the past
     "2", "3", "ka01", "3", "nope", "0", "0"])
 check("a wrong PIN is refused", "Sorry: Wrong PIN" in printed, True)
-check("admin can add a bus, but not a duplicate or a past one", (len(system.buses), "Sorry: Bus KA01 already exists" in printed, "Sorry: The departure time is in the past" in printed), (7, True, True))
+check("admin can add a bus, but not a duplicate or a past one", (len(system.buses), "Sorry: Bus KA01 already exists" in printed, "Sorry: The departure time is in the past" in printed), (10, True, True))
 check("admin can view a bus and its waiting list", ("Waiting list: 0" in printed, "Sorry: Bus NOPE not found" in printed, unused), (True, True, []))
 
 def stop_with(error, *answers):
@@ -923,3 +925,194 @@ for error in (KeyboardInterrupt, EOFError):
     check(f"{error.__name__} at the menu exits cleanly", stop_with(error), "Goodbye!")
     check(f"{error.__name__} in the middle of a booking exits cleanly", stop_with(error, "1", "1", "Chennai"), "Goodbye!")
 check("Exit says goodbye", stop_with(AssertionError, "0"), "Goodbye!")
+
+# --- MinHeap tests ---
+print()
+
+def make_heap(*values, key=lambda value: value):
+    heap = MinHeap(key)
+    for value in values:
+        heap.push(value)
+    return heap
+
+def pop_all(heap):
+    return [heap.pop() for _ in range(len(heap))]
+
+def is_valid_heap(heap):
+    # The heap property: no item is smaller than its parent.
+    keys = [heap._key(item) for item in heap._items]
+    return all(keys[(i - 1) // 2] <= keys[i] for i in range(1, len(keys)))
+
+heap = make_heap()
+check("new heap is empty", (heap.is_empty(), len(heap)), (True, 0))
+check("pop on empty raises IndexError", error_name(heap.pop), "IndexError")
+check("peek on empty raises IndexError", error_name(heap.peek), "IndexError")
+heap.push(5)
+check("pop the only item", (heap.pop(), heap.is_empty()), (5, True))
+heap.push(7)
+check("can be reused after emptying", (heap.peek(), len(heap)), (7, 1))
+check("a smaller item sifts up to the top", make_heap(400, 750, 650, 800, 120)._items, [120, 400, 650, 800, 750])
+check("peek returns the smallest and keeps it", (lambda h: (h.peek(), len(h)))(make_heap(3, 1, 2)), (1, 3))
+check("two items: a parent with one child", pop_all(make_heap(2, 1)), [1, 2])
+heap = make_heap(120, 400, 650, 800, 750)
+heap.pop()
+check("pop moves the smaller child up", heap._items, [400, 750, 650, 800])
+check("equal keys all come out", pop_all(make_heap(2, 1, 2, 1, 2)), [1, 1, 2, 2, 2])
+check("key decides the order", pop_all(make_heap("ccc", "a", "bb", key=len)), ["a", "bb", "ccc"])
+
+numbers = [(i * 37) % 101 for i in range(200)]        # a fixed shuffle, with repeats
+heap = make_heap()
+valid = True
+for number in numbers:
+    heap.push(number)
+    valid = valid and is_valid_heap(heap)
+popped = []
+while not heap.is_empty():
+    popped.append(heap.pop())
+    valid = valid and is_valid_heap(heap)
+check("the heap property holds after every push and pop", valid, True)
+check("popping everything gives sorted order", popped, sorted(numbers))
+
+# heapq is Python's own heap: used only here, as a second opinion on ours.
+check("test plan example comes out sorted", pop_all(make_heap(650, 120, 800, 400, 750)), [120, 400, 650, 750, 800])
+rng = random.Random(11)            # fixed seed, so a failure can be repeated
+matches = True
+for _ in range(200):
+    ours, theirs = make_heap(), []
+    for _ in range(60):
+        if theirs and rng.random() < 0.4:
+            matches = matches and ours.pop() == heapq.heappop(theirs)
+        else:
+            number = rng.randint(0, 20)      # a small range, so equal keys are common
+            ours.push(number)
+            heapq.heappush(theirs, number)
+        matches = matches and len(ours) == len(theirs) and is_valid_heap(ours)
+check("random pushes and pops match heapq", matches, True)
+
+# --- Cheapest buses tests ---
+print()
+system = BusTicketBooking()
+check("no buses gives []", system.cheapest_buses(3), [])
+for number, time, fare in [("TN01", "21:00", 650), ("TN02", "06:30", 800), ("TN03", "23:00", 650),
+                           ("TN04", "22:30", 750), ("TN05", "9:00", 650), ("TN06", "08:00", 120)]:
+    system.add_bus(Bus(number, "Chennai", "Madurai", "20-12-2099", time, fare, 2, 2))
+
+def cheapest(k):
+    return [bus.bus_number for bus in system.cheapest_buses(k)]
+
+check("k = 1 is the cheapest bus", cheapest(1), ["TN06"])
+check("ties are in departure order", cheapest(4), ["TN06", "TN05", "TN01", "TN03"])
+check("a tie at the cut-off keeps the earlier buses", cheapest(3), ["TN06", "TN05", "TN01"])
+check("k larger than the number of buses gives all of them", cheapest(99), ["TN06", "TN05", "TN01", "TN03", "TN04", "TN02"])
+check("every k matches sorting them all", all(system.cheapest_buses(k) == sorted(system.buses, key=system.SORT_KEYS["fare"])[:k] for k in range(1, 8)), True)
+check("the display order is unchanged", [bus.bus_number for bus in system.buses], ["TN01", "TN02", "TN03", "TN04", "TN05", "TN06"])
+system.get_bus("TN06").departure = datetime.now() - timedelta(minutes=1)
+check("a departed bus is left out", cheapest(2), ["TN05", "TN01"])
+check("k below 1 is rejected", [error_name(system.cheapest_buses, k) for k in (0, -1)], ["ValueError", "ValueError"])
+check("k must be a whole number", [error_name(system.cheapest_buses, k) for k in ("3", 2.5, True)], ["TypeError"] * 3)
+
+# --- Route graph tests ---
+print()
+system = BusTicketBooking()
+check("no buses gives an empty graph", system.build_route_graph(), {})
+for number, source, destination, date in [("TN01", "Chennai", "Madurai", "20-12-2099"),
+                                          ("TN04", "CHENNAI", "Coimbatore", "20-12-2099"),
+                                          ("TN07", " chennai ", "Trichy", "21-12-2099"),
+                                          ("TN12", "Trichy", "MADURAI", "21-12-2099"),
+                                          ("TN05", "Madurai", "Chennai", "22-12-2099"),
+                                          ("TN08", "Chennai", "Madurai", "23-12-2099")]:
+    system.add_bus(Bus(number, source, destination, date, "21:00", 650, 2, 2))
+
+def graph_numbers():
+    # The same graph with bus numbers instead of Bus objects, so it is easy to compare.
+    return {city: [(to, bus.bus_number) for to, bus in edges] for city, edges in system.build_route_graph().items()}
+
+expected = {"chennai": [("madurai", "TN01"), ("coimbatore", "TN04"), ("trichy", "TN07"), ("madurai", "TN08")],
+            "trichy": [("madurai", "TN12")],
+            "madurai": [("chennai", "TN05")]}
+check("every bus is an edge, under normalised city names", graph_numbers(), expected)
+check("edges are one-way", "chennai" in [to for to, _ in system.build_route_graph()["trichy"]], False)
+check("a city no bus leaves from has no key", "coimbatore" in system.build_route_graph(), False)
+check("an edge holds the Bus itself", system.build_route_graph()["trichy"][0][1] is system.get_bus("TN12"), True)
+
+system.build_route_graph()["chennai"].clear()
+check("changing a returned graph doesn't affect the system", graph_numbers(), expected)
+system.add_bus(Bus("TN20", "Coimbatore", "Salem", "20-12-2099", "21:00", 300, 2, 2))
+check("a new bus is in the next graph", graph_numbers()["coimbatore"], [("salem", "TN20")])
+
+system.get_bus("TN04").departure = datetime.now() - timedelta(minutes=1)     # leaves with no call to the system
+system.get_bus("TN12").departure = datetime.now() - timedelta(minutes=1)
+check("a departed bus is skipped", graph_numbers()["chennai"], [("madurai", "TN01"), ("trichy", "TN07"), ("madurai", "TN08")])
+check("a city whose only bus has departed has no key", "trichy" in graph_numbers(), False)
+
+# --- Route search tests (BFS and Dijkstra) ---
+print()
+
+def make_network(*routes):
+    system = BusTicketBooking()
+    for number, source, destination, fare in routes:
+        system.add_bus(Bus(number, source, destination, "20-12-2099", "21:00", fare, 2, 2))
+    return system
+
+def numbers(buses):
+    return [bus.bus_number for bus in buses]
+
+def cheapest_numbers(system, source, destination):
+    buses, total = system.cheapest_route(source, destination)
+    return numbers(buses), total
+
+system = make_network(("TN01", "Chennai", "Madurai", 900), ("TN05", "Madurai", "Chennai", 650),
+                      ("TN07", "Chennai", "Trichy", 300), ("TN12", "Trichy", "Madurai", 200),
+                      ("TN13", "Trichy", "Madurai", 150), ("TN14", "Madurai", "Theni", 100),
+                      ("TN15", "Salem", "Erode", 120))
+check("BFS takes the direct bus", numbers(system.fewest_changes("Chennai", "Madurai")), ["TN01"])
+check("Dijkstra takes two cheaper buses", cheapest_numbers(system, "Chennai", "Madurai"), (["TN07", "TN13"], 450))
+check("BFS path is in travel order", numbers(system.fewest_changes("Chennai", "Theni")), ["TN01", "TN14"])
+check("Dijkstra path is in travel order", cheapest_numbers(system, "Chennai", "Theni"), (["TN07", "TN13", "TN14"], 550))
+check("city names are normalised", (numbers(system.fewest_changes(" CHENNAI", "madurai ")), cheapest_numbers(system, " CHENNAI", "madurai ")),
+      (["TN01"], (["TN07", "TN13"], 450)))
+check("no route, and a loop doesn't run forever", (system.fewest_changes("Chennai", "Erode"), system.cheapest_route("Chennai", "Erode")), ([], ([], 0)))
+check("edges can't be used backwards", (system.fewest_changes("Theni", "Madurai"), system.cheapest_route("Theni", "Madurai")), ([], ([], 0)))
+check("an unknown city has no route", (system.fewest_changes("Nowhere", "Madurai"), system.cheapest_route("Madurai", "Nowhere")), ([], ([], 0)))
+for search in (system.fewest_changes, system.cheapest_route):
+    check(f"{search.__name__}: same city is rejected", error_name(search, "Chennai", " chennai"), "ValueError")
+    check(f"{search.__name__}: cities must be text", error_name(search, "Chennai", 5), "TypeError")
+
+system.get_bus("TN13").departure = datetime.now() - timedelta(minutes=1)
+check("a departed bus is not used", cheapest_numbers(system, "Chennai", "Madurai"), (["TN07", "TN12"], 500))
+
+system = make_network(("TN01", "A", "B", 500), ("TN02", "A", "C", 100), ("TN03", "C", "B", 100), ("TN04", "B", "D", 50))
+check("a cheaper way found later replaces the first one", cheapest_numbers(system, "A", "D"), (["TN02", "TN03", "TN04"], 250))
+system = make_network(("TN01", "A", "B", 0), ("TN02", "B", "A", 0), ("TN03", "B", "C", 0))
+check("free buses in a loop still finish", cheapest_numbers(system, "A", "C"), (["TN01", "TN03"], 0))
+
+# The network from the test plan
+system = make_network(("TN01", "Chennai", "Madurai", 900), ("TN02", "Chennai", "Trichy", 300), ("TN03", "Trichy", "Madurai", 250),
+                      ("TN04", "Madurai", "Chennai", 650), ("TN05", "Salem", "Erode", 120))
+check("plan: fewest changes is the direct bus", numbers(system.fewest_changes("Chennai", "Madurai")), ["TN01"])
+check("plan: cheapest is via Trichy", cheapest_numbers(system, "Chennai", "Madurai"), (["TN02", "TN03"], 550))
+# No direct bus, but the reverse bus to Chennai connects to Trichy.
+check("plan: Madurai to Trichy goes through Chennai", (numbers(system.fewest_changes("Madurai", "Trichy")), cheapest_numbers(system, "Madurai", "Trichy")),
+      (["TN04", "TN02"], (["TN04", "TN02"], 950)))
+check("plan: not connected, and the cycle still finishes", (system.fewest_changes("Chennai", "Erode"), system.cheapest_route("Chennai", "Erode")), ([], ([], 0)))
+check("plan: no route in the reverse direction", (system.fewest_changes("Erode", "Salem"), system.cheapest_route("Erode", "Salem")), ([], ([], 0)))
+
+# --- Phase 11 menu tests ---
+print()
+system = BusTicketBooking()
+check("cheapest buses with no buses is explained", "No buses available." in customer("7", "3"), True)
+load_sample_data(system)
+printed = customer("7", "0", "abc", "3")
+check("cheapest buses: a bad number is asked again, then 3 are listed", [line.split(" | ")[0] for line in printed.splitlines() if " | " in line],
+      ["1. Bus TN06", "2. Bus TN22", "3. Bus TN21"])
+printed = customer("8", " chennai ", "MADURAI")
+check("plan a route shows both answers", [line for line in printed.splitlines() if "total" in line],
+      ["Fewest buses: 1 bus(es), total ₹650", "Cheapest: 2 bus(es), total ₹550"])
+check("the route's buses are in travel order", printed.index("1. Bus TN21") < printed.index("2. Bus TN22"), True)
+check("it says arrival times aren't known", "Arrival times aren't stored" in printed, True)
+check("the sample connection can be caught", "Not possible" in printed, False)
+check("a direct route has no connection warning", "Arrival times" in customer("8", "Salem", "Erode"), False)
+check("no route is explained", "No route found" in customer("8", "Chennai", "Erode"), True)
+check("the same city twice is an error, not a crash", "Sorry: Source and destination cannot be the same" in customer("8", "Chennai", "chennai"), True)
+system.get_bus("TN22").departure = system.get_bus("TN21").departure - timedelta(hours=1)
+check("a second bus that leaves first is pointed out", "Not possible as shown: TN22 leaves before TN21 can arrive." in customer("8", "Chennai", "Madurai"), True)

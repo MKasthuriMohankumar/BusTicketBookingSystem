@@ -523,6 +523,68 @@ class Queue:
         self._size -= 1
 
 
+class MinHeap:
+    # Always gives the item with the smallest key. A complete binary tree stored in a plain list:
+    # the parent of i is (i - 1) // 2, and its children are 2i + 1 and 2i + 2.
+    # Always true: no child is smaller than its parent, so the smallest item is at index 0.
+
+    def __init__(self, key):
+        self._items = []
+        self._key = key              # takes an item and returns the value to compare, as in merge_sort
+
+    def push(self, item):
+        self._items.append(item)     # the next free place in the tree, which may break the rule
+        self._sift_up(len(self._items) - 1)
+
+    def pop(self):
+        if self.is_empty():
+            raise IndexError("Cannot pop from an empty heap")
+        smallest = self._items[0]
+        last = self._items.pop()     # take from the end, so nothing shifts
+        if self._items:              # if that was the only item, there is nothing to put back
+            self._items[0] = last
+            self._sift_down(0)
+        return smallest
+
+    def peek(self):
+        if self.is_empty():
+            raise IndexError("Cannot peek at an empty heap")
+        return self._items[0]
+
+    def is_empty(self):
+        return len(self._items) == 0
+
+    def __len__(self):
+        return len(self._items)
+
+    def _less(self, i, j):
+        return self._key(self._items[i]) < self._key(self._items[j])
+
+    def _swap(self, i, j):
+        self._items[i], self._items[j] = self._items[j], self._items[i]
+
+    def _sift_up(self, i):
+        # Each swap climbs one level, and a tree of n items has about log2(n) levels: O(log n).
+        while i > 0:
+            parent = (i - 1) // 2
+            if not self._less(i, parent):    # equal keys stay put: the rule already holds
+                return
+            self._swap(i, parent)
+            i = parent
+
+    def _sift_down(self, i):
+        while True:
+            smallest = i
+            for child in (2 * i + 1, 2 * i + 2):
+                if child < len(self._items) and self._less(child, smallest):   # it may have 0, 1 or 2 children
+                    smallest = child
+            if smallest == i:
+                return
+            # The smaller child must be the one to move up: it becomes the other child's parent.
+            self._swap(i, smallest)
+            i = smallest
+
+
 class SeatSelection:
     # One customer choosing seats on one bus. Picks are only a choice: nothing is booked here.
 
@@ -578,10 +640,15 @@ class BusTicketBooking:
         self.trip_index = {}         # (source, destination, date) -> [Bus, ...]
 
     @staticmethod
-    def _trip_key(source, destination, date):
+    def _city_key(city):
+        # The one place that normalises city names, so the trip index and the route graph always agree.
+        return city.strip().lower()
+
+    @classmethod
+    def _trip_key(cls, source, destination, date):
         # The one place that builds keys, so adding and looking up always normalise the same way.
         # A tuple is hashable, so it can be a dict key; a list can't.
-        return source.strip().lower(), destination.strip().lower(), date
+        return cls._city_key(source), cls._city_key(destination), date
 
     def add_bus(self, bus):
         if not isinstance(bus, Bus):
@@ -651,10 +718,117 @@ class BusTicketBooking:
         trips = [bus for bus in trips if not bus.has_departed()]
         return merge_sort(trips, key=self.SORT_KEYS[sort_by])
 
+    def build_route_graph(self):
+        # Adjacency list: city -> [(next city, Bus), ...]. Each bus is one directed edge, so two buses on the
+        # same route are two edges. O(n). Rebuilt for each search, not stored: buses depart as time passes,
+        # with no method call that could update a stored graph.
+        # A city that no bus leaves from has no key, so look cities up with graph.get(city, []).
+        graph = {}
+        for bus in self.buses:
+            if not bus.has_departed():
+                edge = (self._city_key(bus.destination), bus)
+                graph.setdefault(self._city_key(bus.source), []).append(edge)
+        return graph
+
+    def _route_ends(self, source, destination):
+        # Shared checks for the two route searches. Returns both cities as graph keys.
+        if not isinstance(source, str) or not isinstance(destination, str):
+            raise TypeError("Source and destination must be text")
+        source, destination = self._city_key(source), self._city_key(destination)
+        if source == destination:
+            raise ValueError("Source and destination cannot be the same")
+        return source, destination
+
+    @staticmethod
+    def _rebuild_path(came_from, source, destination):
+        # Walk backwards from the destination, one bus at a time, then reverse into travel order.
+        buses = []
+        city = destination
+        while city != source:
+            city, bus = came_from[city]
+            buses.append(bus)
+        return buses[::-1]
+
+    # Both route searches look only at which cities are linked. They don't check that one bus arrives
+    # before the next one leaves: a Bus has no arrival time.
+
+    def fewest_changes(self, source, destination):
+        # BFS, O(V + E): the route with the fewest buses, as a list of buses. [] if there is no route.
+        source, destination = self._route_ends(source, destination)
+        graph = self.build_route_graph()
+        to_explore = Queue()
+        to_explore.enqueue(source)
+        visited = {source}           # without it, Chennai <-> Madurai would refill the queue forever
+        came_from = {}               # city -> (previous city, bus that got us here)
+
+        while not to_explore.is_empty():
+            city = to_explore.dequeue()
+            for next_city, bus in graph.get(city, []):
+                if next_city in visited:
+                    continue
+                # Marked when added, not when taken out, so a city can't be queued twice.
+                visited.add(next_city)
+                came_from[next_city] = (city, bus)
+                if next_city == destination:     # cities are reached level by level, so this is the shortest
+                    return self._rebuild_path(came_from, source, destination)
+                to_explore.enqueue(next_city)
+        return []
+
+    def cheapest_route(self, source, destination):
+        # Dijkstra: the route with the lowest total fare, as (list of buses, total fare). ([], 0) if there is no route.
+        # Relies on fares never being negative, which Bus checks.
+        source, destination = self._route_ends(source, destination)
+        graph = self.build_route_graph()
+        best = {source: 0}           # city -> cheapest fare known so far
+        came_from = {}               # city -> (previous city, bus that got us here)
+        to_explore = MinHeap(key=lambda entry: entry[0])     # (total fare so far, city)
+        to_explore.push((0, source))
+
+        while not to_explore.is_empty():
+            total, city = to_explore.pop()
+            if total > best[city]:
+                continue             # stale: a cheaper way here was found after this entry was pushed
+            if city == destination:  # checked on pop, not on push: only now is its fare final
+                return self._rebuild_path(came_from, source, destination), total
+            for next_city, bus in graph.get(city, []):
+                new_total = total + bus.fare
+                if next_city not in best or new_total < best[next_city]:
+                    best[next_city] = new_total
+                    came_from[next_city] = (city, bus)
+                    to_explore.push((new_total, next_city))
+        return [], 0
+
     def sort_by_fare(self):
         # Merge sort, O(n log n). Sort a copy: merge_sort returns a list of 0 or 1 items
         # as it is, which would hand the caller self.buses itself.
         return merge_sort(self.buses[:], key=lambda bus: bus.fare)
+
+    def cheapest_buses(self, k):
+        # The k cheapest buses, cheapest first, ties by departure. O(n log k), against O(n log n) to sort them all.
+        # Departed buses are left out, as in search_trips: customers see this list.
+        if not isinstance(k, int) or isinstance(k, bool):
+            raise TypeError("k must be a whole number")
+        if k < 1:
+            raise ValueError("k must be at least 1")
+        key = self.SORT_KEYS["fare"]
+
+        # Holds the best k so far with the WORST of them on top, ready to be replaced. Reversing the key turns
+        # the min-heap into a max-heap. A datetime can't be negated, but datetime.min - departure can be
+        # compared, and it is smaller for a later bus.
+        best = MinHeap(key=lambda bus: (-bus.fare, datetime.min - bus.departure))
+        for bus in self.buses:
+            if bus.has_departed():
+                continue
+            if len(best) < k:
+                best.push(bus)
+            elif key(bus) < key(best.peek()):
+                best.pop()
+                best.push(bus)
+
+        result = []
+        while not best.is_empty():
+            result.append(best.pop())        # worst first
+        return result[::-1]
 
     def search_by_max_fare(self, budget):
         if not isinstance(budget, (int, float)) or isinstance(budget, bool):
