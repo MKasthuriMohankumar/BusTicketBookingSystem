@@ -30,7 +30,8 @@ class Bus:
     AVAILABLE = "AVAILABLE"
     BOOKED = "BOOKED"
     MAX_SEATS_PER_ROW = 26
-    DEPARTURE_FORMAT = "%d-%m-%Y %H:%M"     # e.g. "20-12-2026 21:00"
+    DATE_FORMAT = "%d-%m-%Y"                # e.g. "20-12-2026"
+    DEPARTURE_FORMAT = DATE_FORMAT + " %H:%M"   # e.g. "20-12-2026 21:00"
 
     def __init__(self, bus_number, source, destination, departure_date, departure_time, fare, rows, seats_per_row):
         self.bus_number = bus_number.strip().upper()   # stored as "TN01"; get_bus does the same
@@ -176,12 +177,12 @@ class Ticket:
                 f"Seat {self.seat_label} | ₹{self.fare} | {self.status}")
 
 
-def merge(left, right):
-    # Both lists are already sorted, so the cheapest remaining bus is always at left[i] or right[j].
+def merge(left, right, key):
+    # Both lists are already sorted by key, so the smallest remaining bus is always at left[i] or right[j].
     merged = []
     i = j = 0
     while i < len(left) and j < len(right):
-        if left[i].fare <= right[j].fare:    # <= not <: on a tie the left bus stays first (stable)
+        if key(left[i]) <= key(right[j]):    # <= not <: on a tie the left bus stays first (stable)
             merged.append(left[i])
             i += 1
         else:
@@ -193,18 +194,32 @@ def merge(left, right):
     return merged
 
 
-def merge_sort(buses):
+def merge_sort(buses, key):
+    # key is a function: it takes a bus and returns the value to compare, as in sorted(..., key=...).
     if len(buses) <= 1:                      # base case: nothing to sort, so stop splitting
         return buses
     mid = len(buses) // 2
-    return merge(merge_sort(buses[:mid]), merge_sort(buses[mid:]))
+    return merge(merge_sort(buses[:mid], key), merge_sort(buses[mid:], key), key)
 
 
 class BusTicketBooking:
+    # sort_by option -> key function for merge_sort
+    SORT_KEYS = {
+        "time": lambda bus: bus.departure,
+        "fare": lambda bus: (bus.fare, bus.departure),   # same fare: earlier bus first
+    }
+
     def __init__(self):
         self.buses = []              # keeps the order buses were added, for displaying
         self.buses_by_number = {}    # bus_number -> Bus, for O(1) lookup
         self.tickets = {}            # ticket_id -> Ticket
+        self.trip_index = {}         # (source, destination, date) -> [Bus, ...]
+
+    @staticmethod
+    def _trip_key(source, destination, date):
+        # The one place that builds keys, so adding and looking up always normalise the same way.
+        # A tuple is hashable, so it can be a dict key; a list can't.
+        return source.strip().lower(), destination.strip().lower(), date
 
     def add_bus(self, bus):
         if not isinstance(bus, Bus):
@@ -213,6 +228,11 @@ class BusTicketBooking:
             raise ValueError(f"Bus {bus.bus_number} already exists")
         self.buses.append(bus)
         self.buses_by_number[bus.bus_number] = bus
+
+        # .date() drops the time, so the 21:00 and 23:00 buses share a key.
+        # setdefault stores [] the first time a key appears, then returns the list either way.
+        key = self._trip_key(bus.source, bus.destination, bus.departure.date())
+        self.trip_index.setdefault(key, []).append(bus)
 
     def get_bus(self, bus_number):
         # Normalise the same way Bus does, so " tn01" finds "TN01".
@@ -237,10 +257,23 @@ class BusTicketBooking:
                 matches.append(bus)
         return matches                                # empty list means none found
 
+    def search_trips(self, source, destination, date, sort_by="time"):
+        if not all(isinstance(value, str) for value in (source, destination, date)):
+            raise TypeError("Source, destination and date must be text")
+        # Checked before the lookup, so a bad sort_by is an error even when no trips match.
+        if sort_by not in self.SORT_KEYS:
+            raise ValueError(f"sort_by must be one of: {', '.join(self.SORT_KEYS)}")
+        travel_date = datetime.strptime(date.strip(), Bus.DATE_FORMAT).date()   # ValueError if invalid
+
+        # get, not setdefault: a search must not add empty keys to the index.
+        trips = self.trip_index.get(self._trip_key(source, destination, travel_date), [])
+        # Sort a copy, for the same reason as in sort_by_fare: a list of one comes back as it is.
+        return merge_sort(trips[:], key=self.SORT_KEYS[sort_by])
+
     def sort_by_fare(self):
         # Merge sort, O(n log n). Sort a copy: merge_sort returns a list of 0 or 1 items
         # as it is, which would hand the caller self.buses itself.
-        return merge_sort(self.buses[:])
+        return merge_sort(self.buses[:], key=lambda bus: bus.fare)
 
     def search_by_max_fare(self, budget):
         if not isinstance(budget, (int, float)) or isinstance(budget, bool):
@@ -489,3 +522,84 @@ late = Bus("TN10", "Chennai", "Madurai", "20-12-2026", "21:00", 650, 5, 4)
 next_year = Bus("TN11", "Chennai", "Madurai", "01-01-2027", "06:00", 650, 5, 4)
 print("As strings:  ", "9:00" < "21:00")                # False: compares "9" with "2"
 print("As datetimes:", early.departure < late.departure < next_year.departure)   # True
+
+# --- Trip index checkpoint ---
+print()
+trips = BusTicketBooking()
+trips.add_bus(Bus("TN01", "Chennai", "Madurai", "20-12-2026", "21:00", 650, 5, 4))
+trips.add_bus(Bus("TN02", "Chennai", "Coimbatore", "20-12-2026", "22:30", 800, 12, 4))
+trips.add_bus(Bus("TN03", " CHENNAI ", "madurai", "20-12-2026", "23:00", 700, 10, 4))   # same key as TN01
+trips.add_bus(Bus("TN04", "Chennai", "Madurai", "21-12-2026", "21:00", 650, 5, 4))      # next day, new key
+try_call(trips.add_bus, Bus("TN01", "Salem", "Erode", "20-12-2026", "08:00", 120, 2, 2))   # duplicate
+for (source, destination, date), buses in trips.trip_index.items():
+    print(f"({source}, {destination}, {date}) -> {[bus.bus_number for bus in buses]}")   # [TN01, TN03] [TN02] [TN04]
+print("Keys:", len(trips.trip_index))                 # 3: the rejected duplicate was not indexed
+
+# --- Merge sort key checkpoint ---
+print()
+sample = [
+    Bus("TN01", "Chennai", "Madurai", "21-12-2026", "06:00", 650, 5, 4),
+    Bus("TN02", "Chennai", "Madurai", "20-12-2026", "21:00", 800, 5, 4),
+    Bus("TN03", "Chennai", "Madurai", "20-12-2026", "9:00", 650, 5, 4),     # same fare as TN01
+    Bus("TN04", "Chennai", "Madurai", "20-12-2026", "21:00", 500, 5, 4),    # same departure as TN02
+]
+for name, key in [("fare", lambda b: b.fare),              # TN04 TN01 TN03 TN02
+                  ("departure", lambda b: b.departure)]:   # TN03 TN02 TN04 TN01
+    result = merge_sort(sample, key=key)
+    print(f"By {name}:", [b.bus_number for b in result], "| matches sorted():", result == sorted(sample, key=key))
+
+# --- Trip search checkpoint ---
+print()
+trips = BusTicketBooking()
+trips.add_bus(Bus("TN01", "Chennai", "Madurai", "20-12-2026", "23:00", 650, 5, 4))
+trips.add_bus(Bus("TN02", "Chennai", "Madurai", "20-12-2026", "9:00", 800, 5, 4))
+trips.add_bus(Bus("TN03", "Chennai", "Madurai", "20-12-2026", "21:00", 500, 5, 4))
+trips.add_bus(Bus("TN04", "Chennai", "Madurai", "21-12-2026", "06:00", 400, 5, 4))   # next day
+for args in [("Chennai", "Madurai", "20-12-2026"),                   # by time: TN02 TN03 TN01
+             (" chennai ", "MADURAI", " 20-12-2026 ", "fare"),       # by fare: TN03 TN01 TN02
+             ("Chennai", "Madurai", "21-12-2026"),                   # TN04
+             ("Madurai", "Chennai", "20-12-2026"),                   # [] (direction matters)
+             ("Chennai", "Madurai", "25-12-2026")]:                  # [] (no trips that day)
+    print(args, "->", [bus.bus_number for bus in trips.search_trips(*args)])
+
+try_call(trips.search_trips, "Chennai", "Madurai", "31-02-2026")              # no such date
+try_call(trips.search_trips, "Chennai", "Madurai", "20-12-2026", "seats")     # bad sort_by
+try_call(trips.search_trips, "Madurai", "Chennai", "20-12-2026", "seats")     # still an error with no trips
+try_call(trips.search_trips, "Chennai", 101, "20-12-2026")                    # not text
+
+trips.search_trips("Chennai", "Madurai", "21-12-2026").clear()                # must not empty the index
+print("TN04 still found:", len(trips.search_trips("Chennai", "Madurai", "21-12-2026")) == 1)   # True
+print("Keys:", len(trips.trip_index))                                         # 2: searches added none
+
+# --- search_trips tests ---
+def check(description, actual, expected):
+    print("PASS" if actual == expected else "FAIL", "|", description)
+    if actual != expected:
+        print(f"       expected {expected}, got {actual}")
+
+def error_name(method, *args):
+    # The name of the error raised, or None if there was no error.
+    try:
+        method(*args)
+    except Exception as e:
+        return type(e).__name__
+
+print()
+trips = BusTicketBooking()
+# Added out of time order on purpose, so the tests can't pass just by keeping the order added.
+trips.add_bus(Bus("TN01", "Chennai", "Madurai", "20-12-2026", "21:00", 650, 5, 4))
+trips.add_bus(Bus("TN02", "Chennai", "Madurai", "20-12-2026", "23:00", 500, 5, 4))
+trips.add_bus(Bus("TN03", "Chennai", "Madurai", "20-12-2026", "9:00", 650, 5, 4))    # same fare as TN01, but earlier
+trips.add_bus(Bus("TN04", "Chennai", "Madurai", "21-12-2026", "06:00", 400, 5, 4))   # same route, next day
+
+def found(*args):
+    return [bus.bus_number for bus in trips.search_trips(*args)]
+
+check("20th returns only its buses, 9:00 before 21:00", found("Chennai", "Madurai", "20-12-2026"), ["TN03", "TN01", "TN02"])
+check("21st returns only its bus", found("Chennai", "Madurai", "21-12-2026"), ["TN04"])
+check("fare: cheapest first, ties in time order", found("Chennai", "Madurai", "20-12-2026", "fare"), ["TN02", "TN03", "TN01"])
+check("case and spaces are ignored", found(" CHENNAI ", "madurai", "20-12-2026"), ["TN03", "TN01", "TN02"])
+check("missing route returns []", found("Salem", "Erode", "20-12-2026"), [])
+check("missing date returns []", found("Chennai", "Madurai", "25-12-2026"), [])
+check("bad date raises ValueError", error_name(trips.search_trips, "Chennai", "Madurai", "31-02-2026"), "ValueError")
+check("bad sort_by raises ValueError", error_name(trips.search_trips, "Chennai", "Madurai", "20-12-2026", "seats"), "ValueError")
