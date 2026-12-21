@@ -1,29 +1,28 @@
-"""The menu: asks questions, calls BusTicketBooking and prints the results. Start with: py main.py"""
+# The menu. Run with: py main.py
+
 import sys
 from datetime import datetime, timedelta
+from booking_system import BookingSystem
+from data_structures import Stack
+from models import Bus, Passenger, PAYMENT_METHODS, format_e_ticket, parse_date
 
-from booking_system import BusTicketBooking
-from models import Booking, Bus, Passenger, Payment, SeatSelection, format_e_ticket, make_passengers
-
-# For the demo only: NOT real security. Anyone who can read this file can read the PIN.
-ADMIN_PIN = "1234"
+ADMIN_PIN = "1234"       # demo only: anyone who reads this file can see it, so it isn't real security
 
 
-# --- Input helpers: each one keeps asking until the answer is valid ---
-# input_func is a parameter so tests can pass a fake that returns scripted answers.
+# ---------- Input helpers: each one asks again until the answer is valid ----------
 
-def ask_text(prompt, input_func=input):
+def ask_text(prompt):
     while True:
-        text = input_func(prompt).strip()
-        if text:
+        text = input(prompt).strip()
+        if text != "":
             return text
         print("Please enter something.")
 
 
-def ask_int(prompt, low, high, input_func=input):
+def ask_number(prompt, low, high):
     while True:
         try:
-            number = int(input_func(prompt))
+            number = int(input(prompt))
         except ValueError:
             print("Please enter a whole number.")
             continue
@@ -32,208 +31,202 @@ def ask_int(prompt, low, high, input_func=input):
         print(f"Please enter a number from {low} to {high}.")
 
 
-def ask_choice(prompt, options, input_func=input):
-    # Ignores case, but returns the option as it is written in options: "upi" -> "UPI".
-    options = list(options)
+def ask_choice(prompt, choices):
     while True:
-        answer = input_func(prompt).strip().lower()
-        for option in options:
-            if answer == option.lower():
-                return option
-        print(f"Please enter one of: {', '.join(options)}.")
+        answer = input(prompt).strip().lower()
+        for choice in choices:
+            if answer == choice.lower():
+                return choice
+        print("Please enter one of: " + ", ".join(choices))
 
 
-def ask_yes_no(prompt, input_func=input):
-    return ask_choice(f"{prompt} (y/n): ", ("y", "n"), input_func) == "y"
+def ask_yes_no(prompt):
+    return ask_choice(prompt + " (y/n): ", ["y", "n"]) == "y"
 
 
-def ask_checked(prompt, check, input_func=input):
-    # check raises ValueError for a bad answer, so the rules stay in one place: the classes.
+def ask_date(prompt):
     while True:
-        text = input_func(prompt).strip()
+        text = input(prompt).strip()
         try:
-            check(text)
+            parse_date(text)
             return text
-        except ValueError as e:
-            print(f"{e}.")
+        except ValueError as error:
+            print(error)
 
 
-def ask_date(prompt, input_func=input):
-    return ask_checked(prompt, Bus.parse_date, input_func)
+def ask_passenger():
+    while True:
+        name = ask_text("Name: ")
+        age = ask_number("Age: ", 1, 120)
+        gender = ask_choice("Gender (Male/Female/Other): ", ["Male", "Female", "Other"])
+        phone = ask_text("Phone (10 digits): ")
+        try:
+            return Passenger(name, age, gender, phone)
+        except ValueError as error:
+            print("Sorry:", error, "- please enter the details again.")
 
 
-def ask_time(prompt, input_func=input):
-    return ask_checked(prompt, Bus.parse_time, input_func)
+# ---------- Customer ----------
 
-
-def ask_phone(prompt, input_func=input):
-    return ask_checked(prompt, Passenger.check_phone, input_func)
-
-
-def print_numbered(items, indent=""):
-    for number, item in enumerate(items, start=1):
-        print(f"{indent}{number}. {item}")
-
-
-# --- Customer flows ---
-# Every flow takes (system, input_func), so run_menu can call any of them the same way.
-
-def search_flow(system, input_func=input):
-    source = ask_text("From: ", input_func)
-    destination = ask_text("To: ", input_func)
-    date = ask_date("Date (DD-MM-YYYY): ", input_func)
-    sort_by = ask_choice("Sort by (time/fare): ", system.SORT_KEYS, input_func)
-    trips = system.search_trips(source, destination, date, sort_by)
-    if not trips:
+def search_and_book(system):
+    source = ask_text("From: ")
+    destination = ask_text("To: ")
+    date = ask_date("Date (DD-MM-YYYY): ")
+    sort_by = ask_choice("Sort by (time/fare): ", ["time", "fare"])
+    buses = system.search(source, destination, date, sort_by)
+    if len(buses) == 0:
         print("No buses found for that route and date.")
         return
 
     print()
-    print_numbered(trips)
-    number = ask_int("Choose a bus (0 to go back): ", 0, len(trips), input_func)
-    if number == 0:
+    for i in range(len(buses)):
+        print(f"{i + 1}. {buses[i]}")
+    choice = ask_number("Choose a bus (0 to go back): ", 0, len(buses))
+    if choice == 0:
         return
-    bus = trips[number - 1]
-    if bus.available_seats == 0:
-        offer_waiting_list(system, bus, input_func)
-    else:
-        book_flow(system, bus, input_func)
-
-
-def offer_waiting_list(system, bus, input_func=input):
-    print(f"Bus {bus.bus_number} is full.")
-    if not ask_yes_no("Join the waiting list?", input_func):
+    bus = buses[choice - 1]
+    if bus.free_seats == 0:
+        offer_waiting_list(system, bus)
         return
-    [passenger] = make_passengers([ask_passenger(input_func)])
-    position = system.join_waiting_list(bus.bus_number, passenger)
-    print(f"You are number {position} on the waiting list.")
-    print("If you get a seat, it will show in 'My bookings', waiting for payment.")
 
-
-def book_flow(system, bus, input_func=input):
-    selection = pick_seats(bus, input_func)
-    seats = selection.seats()
-    if not seats:
+    seats = pick_seats(bus)
+    if len(seats) == 0:
         print("No seats picked, so nothing was booked.")
         return
-
-    details = []
+    passengers = []
     for seat in seats:
-        print(f"\nPassenger for seat {seat}")
-        details.append(ask_passenger(input_func))
-    passengers = make_passengers(details)
+        print("\nPassenger for seat " + seat)
+        passengers.append(ask_passenger())
 
     print("\n--- Booking summary ---")
-    print(f"Bus {bus.bus_number} | {bus.source} -> {bus.destination} | {bus.departure.strftime('%d %b %Y, %H:%M')}")
-    for seat, passenger in zip(seats, passengers):
-        print(f"  Seat {seat}: {passenger}")
+    print(bus)
+    for i in range(len(seats)):
+        print(f"  Seat {seats[i]}: {passengers[i]}")
     print(f"Total: ₹{bus.fare * len(seats)}")
-    if not ask_yes_no("Book these seats?", input_func):
+    if not ask_yes_no("Book these seats?"):
         print("Nothing was booked.")
         return
-    booking = system.book_selection(selection, passengers)
-    print(f"Seats held. Your booking ID is {booking.booking_id}.")
-    pay_for(system, booking, input_func)
+    booking = system.book(bus, seats, passengers)
+    print("Seats held. Your booking ID is " + booking.id)
+    pay_for(system, booking)
 
 
-def pick_seats(bus, input_func=input):
-    selection = SeatSelection(bus)
+def pick_seats(bus):
+    picks = Stack()                  # a stack, so 'u' removes the latest pick
     print()
-    bus.display_seats()
+    bus.show_seats()
     while True:
-        command = ask_text("Seat to pick (e.g. 1A), u = undo, d = done: ", input_func).lower()
-        if command == "d":
-            return selection
-        # Caught here, not in run_menu, so one bad seat doesn't lose the seats already picked.
+        command = ask_text("Seat to pick (e.g. 1A), u = undo, d = done: ").upper()
+        if command == "D":
+            return picks.items[:]
         try:
-            if command == "u":
-                print(f"Removed {selection.undo()}.")
+            if command == "U":
+                print("Removed " + picks.pop())
             else:
-                selection.pick(command)
-        except ValueError as e:
-            print(f"Sorry: {e}")
-        print(f"Picked: {', '.join(selection.seats()) or 'none'}")
+                row, col = bus.seat_to_index(command)
+                seat = bus.index_to_seat(row, col)
+                if not bus.is_free(seat):
+                    print("Sorry: seat " + seat + " is already booked")
+                elif seat in picks.items:
+                    print("Sorry: seat " + seat + " is already picked")
+                else:
+                    picks.push(seat)
+        except ValueError as error:
+            print("Sorry:", error)
+        if picks.is_empty():
+            print("Picked: none")
+        else:
+            print("Picked: " + ", ".join(picks.items))
 
 
-def ask_passenger(input_func=input):
-    return (ask_text("Name: ", input_func),
-            ask_int("Age: ", 1, 120, input_func),
-            ask_choice(f"Gender ({'/'.join(Passenger.VALID_GENDERS)}): ", Passenger.VALID_GENDERS, input_func),
-            ask_phone("Phone (10 digits): ", input_func))
-
-
-def pay_for(system, booking, input_func=input):
-    # Simulated: asks only for the name of the method, never card or UPI details.
-    print(f"To pay: ₹{booking.total_fare}")
-    method = ask_choice(f"Pay by ({'/'.join(Payment.VALID_METHODS)}): ", Payment.VALID_METHODS, input_func)
-    payment = system.pay(booking.booking_id, method, ask_yes_no("Confirm payment?", input_func))
-    if payment.status == Payment.SUCCESS:
+def pay_for(system, booking):
+    """Simulated: only the method name is asked for, never card or UPI details."""
+    print(f"To pay: ₹{booking.total_fare()}")
+    method = ask_choice("Pay by (UPI/Card/Net Banking): ", PAYMENT_METHODS)
+    confirm = ask_yes_no("Confirm payment?")
+    payment = system.pay(booking.id, method, confirm)
+    if payment.status == "SUCCESS":
         print()
         print(format_e_ticket(booking))
     else:
         print("Payment failed, seats released.")
 
 
-def my_bookings_flow(system, input_func=input):
-    bookings = system.my_bookings(ask_phone("Phone number: ", input_func))
-    if not bookings:
+def offer_waiting_list(system, bus):
+    print("Bus " + bus.number + " is full.")
+    if not ask_yes_no("Join the waiting list?"):
+        return
+    passenger = ask_passenger()
+    place = system.join_waiting_list(bus, passenger)
+    print(f"You are number {place} on the waiting list.")
+    print("If you get a seat, it will show in 'My bookings', waiting for payment.")
+
+
+def my_bookings(system):
+    bookings = system.my_bookings(ask_text("Phone number: "))
+    if len(bookings) == 0:
         print("No bookings found for that phone number.")
     for booking in bookings:
         print(booking)
-    if any(booking.status == Booking.PENDING_PAYMENT for booking in bookings):
-        print("You have a booking waiting for payment: choose 'Pay for a booking' to keep the seat.")
+        if booking.status == "PENDING_PAYMENT":
+            print("  This booking is waiting for payment: choose 'Pay for a booking' to keep the seat.")
 
 
-def pay_booking_flow(system, input_func=input):
-    # For someone who got a seat from the waiting list.
-    booking = system.get_booking(ask_text("Booking ID: ", input_func))
-    if booking.status != Booking.PENDING_PAYMENT:
-        raise ValueError(f"Booking {booking.booking_id} is not waiting for payment ({booking.status})")
+def pay_for_booking(system):
+    booking = system.get_booking(ask_text("Booking ID: "))
+    if booking.status != "PENDING_PAYMENT":
+        raise ValueError("Booking " + booking.id + " is not waiting for payment")
     print(booking)
-    pay_for(system, booking, input_func)
+    pay_for(system, booking)
 
 
-def cancel_booking_flow(system, input_func=input):
-    booking = system.get_booking(ask_text("Booking ID: ", input_func))
-    if booking.status != Booking.CONFIRMED:
-        raise ValueError(f"Only confirmed bookings can be cancelled; {booking.booking_id} is {booking.status}")
+def cancel_booking(system):
+    booking = system.get_booking(ask_text("Booking ID: "))
+    if booking.status != "CONFIRMED":
+        raise ValueError("Only confirmed bookings can be cancelled")
     print(booking)
-    percent = system.current_refund_percent(booking.bus)
-    if ask_yes_no(f"Cancel the whole booking? The refund is {percent}%", input_func):
-        print(f"Booking cancelled. Refund: ₹{system.cancel_booking(booking.booking_id)}")
+    percent = system.refund_percent(booking.bus)
+    if ask_yes_no(f"Cancel the whole booking? The refund is {percent}%"):
+        refund = system.cancel_booking(booking.id)
+        print(f"Booking cancelled. Refund: ₹{refund}")
 
 
-def cancel_ticket_flow(system, input_func=input):
-    ticket = system.get_ticket(ask_text("Ticket ID: ", input_func))
+def cancel_ticket(system):
+    ticket = system.get_ticket(ask_text("Ticket ID: "))
     print(ticket)
-    percent = system.current_refund_percent(ticket.bus)
-    if ask_yes_no(f"Cancel this ticket? The refund is {percent}%", input_func):
-        print(f"Ticket cancelled. Refund: ₹{system.cancel_ticket(ticket.ticket_id).refund}")
+    percent = system.refund_percent(ticket.bus)
+    if ask_yes_no(f"Cancel this ticket? The refund is {percent}%"):
+        system.cancel_ticket(ticket.id)
+        print(f"Ticket cancelled. Refund: ₹{ticket.refund}")
 
 
-def leave_waiting_list_flow(system, input_func=input):
-    bus_number = ask_text("Bus number: ", input_func)
-    passenger = system.leave_waiting_list(bus_number, ask_phone("Phone number: ", input_func))
-    print(f"{passenger.name} has left the waiting list.")
+def leave_waiting_list(system):
+    bus_number = ask_text("Bus number: ")
+    passenger = system.leave_waiting_list(bus_number, ask_text("Phone number: "))
+    print(passenger.name + " has left the waiting list.")
 
 
-def cheapest_buses_flow(system, input_func=input):
-    count = ask_int("How many buses to show (1-20): ", 1, 20, input_func)
+def cheapest_buses(system):
+    count = ask_number("How many buses to show (1-20): ", 1, 20)
     buses = system.cheapest_buses(count)
-    if not buses:
+    if len(buses) == 0:
         print("No buses available.")
-    print_numbered(buses)
+    for i in range(len(buses)):
+        print(f"{i + 1}. {buses[i]}")
 
 
-def plan_route_flow(system, input_func=input):
-    source = ask_text("From: ", input_func)
-    destination = ask_text("To: ", input_func)
+def plan_route(system):
+    source = ask_text("From: ")
+    destination = ask_text("To: ")
     fewest = system.fewest_changes(source, destination)
-    if not fewest:                           # then cheapest_route wouldn't find one either
+    if len(fewest) == 0:
         print("No route found, even with changes.")
         return
     cheapest, total = system.cheapest_route(source, destination)
-    show_route("Fewest buses", fewest, sum(bus.fare for bus in fewest))
+    fewest_total = 0
+    for bus in fewest:
+        fewest_total += bus.fare
+    show_route("Fewest buses", fewest, fewest_total)
     show_route("Cheapest", cheapest, total)
     if len(fewest) > 1 or len(cheapest) > 1:
         print("\nArrival times aren't stored, so check that each connection is possible.")
@@ -242,129 +235,149 @@ def plan_route_flow(system, input_func=input):
 
 def show_route(title, buses, total):
     print(f"\n{title}: {len(buses)} bus(es), total ₹{total}")
-    print_numbered(buses, indent="  ")
-    # Certain even without arrival times: you can't catch a bus that leaves no later than your first one.
-    for first, second in zip(buses, buses[1:]):
-        if second.departure <= first.departure:
-            print(f"  Not possible as shown: {second.bus_number} leaves before {first.bus_number} can arrive.")
+    for i in range(len(buses)):
+        print(f"  {i + 1}. {buses[i]}")
 
 
-# --- Admin flows ---
+# ---------- Admin ----------
 
-def add_bus_flow(system, input_func=input):
-    bus = Bus(ask_text("Bus number: ", input_func),
-              ask_text("From: ", input_func),
-              ask_text("To: ", input_func),
-              ask_date("Date (DD-MM-YYYY): ", input_func),
-              ask_time("Time (HH:MM): ", input_func),
-              ask_int("Fare: ", 0, 100_000, input_func),
-              ask_int("Rows: ", 1, 50, input_func),
-              ask_int("Seats per row: ", 1, Bus.MAX_SEATS_PER_ROW, input_func))
+def add_bus(system):
+    bus = Bus(ask_text("Bus number: "), ask_text("From: "), ask_text("To: "),
+              ask_date("Date (DD-MM-YYYY): "), ask_text("Time (HH:MM): "),
+              ask_number("Fare: ", 0, 100000), ask_number("Rows: ", 1, 50),
+              ask_number("Seats per row: ", 1, 26))
     if bus.has_departed():
         raise ValueError("The departure time is in the past")
     system.add_bus(bus)
-    print(f"Added: {bus}")
+    print("Added:", bus)
 
 
-def view_buses_flow(system, input_func=input):
-    system.view_all_buses()
+def view_all_buses(system):
+    if len(system.buses) == 0:
+        print("No buses available")
+    for bus in system.buses:
+        print(bus)
 
 
-def view_bus_flow(system, input_func=input):
-    bus = system.get_bus(ask_text("Bus number: ", input_func))
+def view_bus(system):
+    bus = system.get_bus(ask_text("Bus number: "))
     print(bus)
-    bus.display_seats()
-    print(f"Waiting list: {len(bus.waiting_list)}")
-    print_numbered(bus.waiting_list, indent="  ")
+    bus.show_seats()
+    waiting = bus.waiting_list.to_list()
+    print("Waiting list:", len(waiting))
+    for i in range(len(waiting)):
+        print(f"  {i + 1}. {waiting[i]}")
 
 
-# --- Menus: option -> (label, function). A new option is one new line. ---
+# ---------- Menus ----------
 
-def customer_flow(system, input_func=input):
-    run_menu("Customer", CUSTOMER_MENU, system, input_func)
-
-
-def admin_flow(system, input_func=input):
-    if ask_text("Admin PIN: ", input_func) != ADMIN_PIN:
-        raise ValueError("Wrong PIN")
-    run_menu("Admin", ADMIN_MENU, system, input_func)
-
-
-CUSTOMER_MENU = {
-    "1": ("Search and book", search_flow),
-    "2": ("My bookings", my_bookings_flow),
-    "3": ("Pay for a booking", pay_booking_flow),
-    "4": ("Cancel a booking", cancel_booking_flow),
-    "5": ("Cancel one ticket", cancel_ticket_flow),
-    "6": ("Leave a waiting list", leave_waiting_list_flow),
-    "7": ("Cheapest buses", cheapest_buses_flow),
-    "8": ("Plan a route (with changes)", plan_route_flow),
-}
-ADMIN_MENU = {
-    "1": ("Add a bus", add_bus_flow),
-    "2": ("View all buses", view_buses_flow),
-    "3": ("View a bus: seats and waiting list", view_bus_flow),
-}
-MAIN_MENU = {
-    "1": ("Customer", customer_flow),
-    "2": ("Admin", admin_flow),
-}
-
-
-def run_menu(title, menu, system, input_func=input, exit_label="Back"):
+def customer_menu(system):
     while True:
-        print(f"\n=== {title} ===")
-        for option, (label, _) in menu.items():
-            print(f"{option}. {label}")
-        print(f"0. {exit_label}")
+        print("\n=== Customer ===")
+        print("1. Search and book")
+        print("2. My bookings")
+        print("3. Pay for a booking")
+        print("4. Cancel a booking")
+        print("5. Cancel one ticket")
+        print("6. Leave a waiting list")
+        print("7. Cheapest buses")
+        print("8. Plan a route (with changes)")
+        print("0. Back")
+        choice = input("Choose: ").strip()
+        try:                         # an error ends only this action, not the program
+            if choice == "1":
+                search_and_book(system)
+            elif choice == "2":
+                my_bookings(system)
+            elif choice == "3":
+                pay_for_booking(system)
+            elif choice == "4":
+                cancel_booking(system)
+            elif choice == "5":
+                cancel_ticket(system)
+            elif choice == "6":
+                leave_waiting_list(system)
+            elif choice == "7":
+                cheapest_buses(system)
+            elif choice == "8":
+                plan_route(system)
+            elif choice == "0":
+                return
+            else:
+                print("Please choose one of the options.")
+        except ValueError as error:
+            print("Sorry:", error)
 
-        choice = ask_choice("Choose: ", [*menu, "0"], input_func)
-        if choice == "0":
-            return
-        _, action = menu[choice]             # dispatch table: one O(1) lookup instead of an if chain
+
+def admin_menu(system):
+    if input("Admin PIN: ").strip() != ADMIN_PIN:
+        print("Sorry: Wrong PIN")
+        return
+    while True:
+        print("\n=== Admin ===")
+        print("1. Add a bus")
+        print("2. View all buses")
+        print("3. View a bus: seats and waiting list")
+        print("0. Back")
+        choice = input("Choose: ").strip()
         try:
-            action(system, input_func)
-        except (ValueError, TypeError) as e:
-            print(f"Sorry: {e}")
+            if choice == "1":
+                add_bus(system)
+            elif choice == "2":
+                view_all_buses(system)
+            elif choice == "3":
+                view_bus(system)
+            elif choice == "0":
+                return
+            else:
+                print("Please choose one of the options.")
+        except ValueError as error:
+            print("Sorry:", error)
 
 
 def load_sample_data(system):
-    # Dates are counted from today, so the demo buses never go out of date.
-    now = datetime.now()
-
-    def day(days):
-        return (now + timedelta(days=days)).strftime(Bus.DATE_FORMAT)
-
-    soon = now + timedelta(hours=12)         # always in the 50% refund band
-    for details in [
-        # TN01 to TN06 are the buses in the manual test plan: travel day is today + 2.
-        ("TN01", "Chennai", "Madurai", day(2), "21:00", 650, 10, 4),
-        ("TN02", "Chennai", "Madurai", day(2), "06:30", 800, 10, 4),
-        ("TN03", "Chennai", "Madurai", day(2), "23:00", 650, 10, 4),     # same fare as TN01: ties sort by time
-        ("TN04", "Chennai", "Coimbatore", day(2), "22:30", 750, 12, 4),
-        ("TN05", "Madurai", "Chennai", day(3), "20:00", 650, 10, 4),
-        ("TN06", "Salem", "Erode", day(2), "08:00", 120, 1, 2),     # two seats: easy to fill for the waiting list
-        # Changing at Trichy costs 550, less than any direct bus to Madurai: fewest buses and cheapest differ.
-        ("TN21", "Chennai", "Trichy", day(2), "07:00", 300, 10, 4),
-        ("TN22", "Trichy", "Madurai", day(2), "16:00", 250, 10, 4),
-        ("TN30", "Bengaluru", "Chennai", soon.strftime(Bus.DATE_FORMAT), soon.strftime(Bus.TIME_FORMAT), 750, 10, 4),
-    ]:
-        system.add_bus(Bus(*details))
+    """Dates are counted from today, so the sample buses never go out of date."""
+    day2 = (datetime.now() + timedelta(days=2)).strftime("%d-%m-%Y")
+    day3 = (datetime.now() + timedelta(days=3)).strftime("%d-%m-%Y")
+    soon = datetime.now() + timedelta(hours=12)       # always in the 50% refund band
+    system.add_bus(Bus("TN01", "Chennai", "Madurai", day2, "21:00", 650, 10, 4))
+    system.add_bus(Bus("TN02", "Chennai", "Madurai", day2, "06:30", 800, 10, 4))
+    system.add_bus(Bus("TN03", "Chennai", "Madurai", day2, "23:00", 650, 10, 4))   # same fare as TN01
+    system.add_bus(Bus("TN04", "Chennai", "Coimbatore", day2, "22:30", 750, 12, 4))
+    system.add_bus(Bus("TN05", "Madurai", "Chennai", day3, "20:00", 650, 10, 4))
+    system.add_bus(Bus("TN06", "Salem", "Erode", day2, "08:00", 120, 1, 2))        # only 2 seats
+    system.add_bus(Bus("TN21", "Chennai", "Trichy", day2, "07:00", 300, 10, 4))    # Chennai -> Trichy -> Madurai
+    system.add_bus(Bus("TN22", "Trichy", "Madurai", day2, "16:00", 250, 10, 4))    # costs 550 in total
+    system.add_bus(Bus("TN30", "Bengaluru", "Chennai", soon.strftime("%d-%m-%Y"), soon.strftime("%H:%M"), 750, 10, 4))
 
 
-def main(input_func=input):
-    system = BusTicketBooking()
+def main():
+    system = BookingSystem()
     load_sample_data(system)
-    print("Sample buses loaded. Try one of these searches:")
+    print("Sample buses loaded:")
     for bus in system.buses:
-        print(f"  {bus.bus_number}: {bus.source} to {bus.destination} on {bus.departure.strftime(Bus.DATE_FORMAT)}")
+        print("  " + bus.number + ": " + bus.source + " to " + bus.destination
+              + " on " + bus.departure.strftime("%d-%m-%Y"))
     try:
-        run_menu("Bus Ticket Booking", MAIN_MENU, system, input_func, exit_label="Exit")
-    except (EOFError, KeyboardInterrupt):    # Ctrl+Z or Ctrl+C: leave politely, not with a traceback
+        while True:
+            print("\n=== Bus Ticket Booking ===")
+            print("1. Customer")
+            print("2. Admin")
+            print("0. Exit")
+            choice = input("Choose: ").strip()
+            if choice == "1":
+                customer_menu(system)
+            elif choice == "2":
+                admin_menu(system)
+            elif choice == "0":
+                break
+            else:
+                print("Please choose one of the options.")
+    except (KeyboardInterrupt, EOFError):        # Ctrl+C or end of input: leave politely
         print()
     print("Goodbye!")
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")     # a terminal that can't show ₹ prints ? instead of failing
+    sys.stdout.reconfigure(errors="replace")     # a terminal that can't show ₹ prints ? instead
     main()

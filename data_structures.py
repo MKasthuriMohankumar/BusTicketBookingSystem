@@ -1,179 +1,155 @@
-"""Hand-built data structures and merge sort. Nothing here knows about buses."""
-
-
-def merge(left, right, key):
-    # Both lists are already sorted by key, so the smallest item left is at left[i] or right[j].
-    merged = []
-    i = j = 0
-    while i < len(left) and j < len(right):
-        if key(left[i]) <= key(right[j]):    # <= not <: ties keep their order (stable)
-            merged.append(left[i])
-            i += 1
-        else:
-            merged.append(right[j])
-            j += 1
-    return merged + left[i:] + right[j:]     # one of these is empty
-
-
-def merge_sort(items, key):
-    # O(n log n): about log n levels of halving, and O(n) merging on each. Always returns a new list.
-    if len(items) <= 1:
-        return items[:]
-    mid = len(items) // 2
-    return merge(merge_sort(items[:mid], key), merge_sort(items[mid:], key), key)
+# My own data structures: Stack, Queue (linked list), MinHeap and merge sort.
 
 
 class Stack:
-    """Last in, first out. The top is the END of the list, so nothing shifts: push and pop are O(1)."""
+    """Last in, first out. Used to undo seat picks and to roll back a failed booking."""
 
     def __init__(self):
-        self._items = []
+        self.items = []
 
     def push(self, item):
-        self._items.append(item)     # O(1) amortised: now and then the list has to grow
+        self.items.append(item)      # add on top: O(1)
 
     def pop(self):
         if self.is_empty():
-            raise IndexError("Cannot pop from an empty stack")
-        return self._items.pop()
-
-    def peek(self):
-        if self.is_empty():
-            raise IndexError("Cannot peek at an empty stack")
-        return self._items[-1]
+            raise ValueError("Nothing to undo")
+        return self.items.pop()      # take from the top: O(1)
 
     def is_empty(self):
-        return not self._items
-
-    def __len__(self):
-        return len(self._items)
-
-    def to_list(self):
-        return self._items[:]        # oldest first; a copy, so the caller can't change the stack
+        return len(self.items) == 0
 
 
 class Node:
+    """One box in the linked list: a value and a link to the next box."""
+
     def __init__(self, value):
         self.value = value
         self.next = None
 
 
 class Queue:
-    """First in, first out, on a singly linked list: join at the tail, leave from the head, both O(1).
-
-    A list would need pop(0), which shifts every item: O(n).
-    """
+    """First in, first out, built on a linked list. Used for the waiting list and for BFS."""
 
     def __init__(self):
-        self._head = self._tail = None       # both None when empty
-        self._size = 0
+        self.head = None     # front: the next one to leave
+        self.tail = None     # back: the last one to join
+        self.count = 0
 
-    def enqueue(self, value):
+    def enqueue(self, value):        # join at the back: O(1)
         node = Node(value)
-        if self.is_empty():
-            self._head = node
+        if self.head is None:
+            self.head = node
         else:
-            self._tail.next = node
-        self._tail = node
-        self._size += 1
+            self.tail.next = node
+        self.tail = node
+        self.count += 1
 
-    def dequeue(self):
-        if self.is_empty():
-            raise IndexError("Cannot dequeue from an empty queue")
-        value = self._head.value
-        self._head = self._head.next
-        if self._head is None:
-            self._tail = None        # that was the last item
-        self._size -= 1
+    def dequeue(self):               # leave from the front: O(1)
+        if self.head is None:
+            raise ValueError("The queue is empty")
+        value = self.head.value
+        self.head = self.head.next
+        if self.head is None:        # the queue is now empty
+            self.tail = None
+        self.count -= 1
         return value
 
-    def peek(self):
-        if self.is_empty():
-            raise IndexError("Cannot peek at an empty queue")
-        return self._head.value
-
     def is_empty(self):
-        return self._head is None
+        return self.head is None
 
-    def __len__(self):
-        return self._size            # stored, because counting would walk every node
+    def size(self):
+        return self.count
 
-    def __iter__(self):
-        node = self._head
+    def to_list(self):               # O(n)
+        values = []
+        node = self.head
         while node is not None:
-            yield node.value
+            values.append(node.value)
             node = node.next
+        return values
 
-    def remove(self, value):
-        # First match, O(n). Nodes have no backward pointer, so remember the previous one.
-        previous, node = None, self._head
-        while node is not None and node.value != value:
-            previous, node = node, node.next
-        if node is None:
-            raise ValueError(f"{value} is not in the queue")
-        if previous is None:
-            self._head = node.next
-        else:
-            previous.next = node.next
-        if node is self._tail:
-            self._tail = previous
-        self._size -= 1
+    def remove(self, value):         # remove from anywhere: O(n)
+        previous = None
+        node = self.head
+        while node is not None:
+            if node.value == value:
+                if previous is None:
+                    self.head = node.next        # it was the first node
+                else:
+                    previous.next = node.next    # skip over it
+                if node == self.tail:
+                    self.tail = previous         # it was the last node
+                self.count -= 1
+                return
+            previous = node
+            node = node.next
+        raise ValueError("Not in the queue")
 
 
 class MinHeap:
-    """Always gives the item with the smallest key: push and pop O(log n), peek O(1).
+    """Always gives back the item with the smallest priority first.
+    Stored in a list: the parent of position i is (i - 1) // 2,
+    and its children are 2 * i + 1 and 2 * i + 2."""
 
-    A complete binary tree in a list: the parent of i is (i - 1) // 2, its children are 2i + 1 and 2i + 2.
-    No child is smaller than its parent, so the smallest item is at index 0.
-    """
+    def __init__(self):
+        self.items = []      # each item is a pair: (priority, value)
 
-    def __init__(self, key):
-        self._items = []
-        self._key = key
+    def push(self, priority, value):     # O(log n)
+        self.items.append((priority, value))
+        i = len(self.items) - 1
+        while i > 0:                     # move up while smaller than the parent
+            parent = (i - 1) // 2
+            if self.items[i][0] < self.items[parent][0]:
+                self.items[i], self.items[parent] = self.items[parent], self.items[i]
+                i = parent
+            else:
+                break
 
-    def push(self, item):
-        self._items.append(item)
-        self._sift_up(len(self._items) - 1)
-
-    def pop(self):
+    def pop(self):                       # O(log n)
         if self.is_empty():
-            raise IndexError("Cannot pop from an empty heap")
-        smallest = self._items[0]
-        last = self._items.pop()     # take from the end, so nothing shifts
-        if self._items:
-            self._items[0] = last
-            self._sift_down(0)
-        return smallest
-
-    def peek(self):
-        if self.is_empty():
-            raise IndexError("Cannot peek at an empty heap")
-        return self._items[0]
+            raise ValueError("The heap is empty")
+        smallest = self.items[0]
+        last = self.items.pop()
+        if not self.is_empty():
+            self.items[0] = last
+            i = 0
+            while True:                  # move down to the smaller child
+                left = 2 * i + 1
+                right = 2 * i + 2
+                small = i
+                if left < len(self.items) and self.items[left][0] < self.items[small][0]:
+                    small = left
+                if right < len(self.items) and self.items[right][0] < self.items[small][0]:
+                    small = right
+                if small == i:
+                    break
+                self.items[i], self.items[small] = self.items[small], self.items[i]
+                i = small
+        return smallest                  # a pair: (priority, value)
 
     def is_empty(self):
-        return not self._items
+        return len(self.items) == 0
 
-    def __len__(self):
-        return len(self._items)
 
-    def _less(self, i, j):
-        return self._key(self._items[i]) < self._key(self._items[j])
+def merge_sort(items, key):
+    """Returns a new sorted list: O(n log n).
+    key is a function that gives the value to compare, for example the fare."""
+    if len(items) <= 1:
+        return items[:]
+    middle = len(items) // 2
+    left = merge_sort(items[:middle], key)
+    right = merge_sort(items[middle:], key)
 
-    def _swap(self, i, j):
-        self._items[i], self._items[j] = self._items[j], self._items[i]
-
-    def _sift_up(self, i):
-        while i > 0 and self._less(i, (i - 1) // 2):     # one level per swap: O(log n)
-            self._swap(i, (i - 1) // 2)
-            i = (i - 1) // 2
-
-    def _sift_down(self, i):
-        while True:
-            smallest = i
-            for child in (2 * i + 1, 2 * i + 2):
-                if child < len(self._items) and self._less(child, smallest):
-                    smallest = child
-            if smallest == i:
-                return
-            self._swap(i, smallest)  # the smaller child moves up: it becomes the other's parent
-            i = smallest
+    result = []
+    i = 0
+    j = 0
+    while i < len(left) and j < len(right):
+        if key(left[i]) <= key(right[j]):    # <= keeps equal items in their old order
+            result.append(left[i])
+            i += 1
+        else:
+            result.append(right[j])
+            j += 1
+    result.extend(left[i:])
+    result.extend(right[j:])
+    return result
