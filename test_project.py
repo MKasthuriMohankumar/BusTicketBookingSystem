@@ -233,10 +233,21 @@ def test_bfs_and_dijkstra():
     assert raises_error(system.fewest_changes, "Chennai", "chennai")
 
 
+def test_earliest_bus_wins_a_tie():
+    system = BookingSystem()
+    system.add_bus(make_bus("TN01", "Chennai", "Madurai", time="21:00"))
+    system.add_bus(make_bus("TN02", "Chennai", "Madurai", time="06:30"))   # added later, leaves earlier
+    system.add_bus(make_bus("TN03", "Chennai", "Madurai", time="23:00"))
+    assert [bus.number for bus in system.fewest_changes("Chennai", "Madurai")] == ["TN02"]
+    assert [bus.number for bus in system.direct_buses(" chennai ", "MADURAI")] == ["TN02", "TN01", "TN03"]
+    assert system.direct_buses("Madurai", "Chennai") == []
+
+
 tests = [test_stack, test_queue, test_heap_gives_smallest_first, test_merge_sort,
          test_passenger_checks, test_bus_checks, test_seats, test_search_sorts_by_time_and_fare,
          test_cheapest_buses, test_booking_is_all_or_nothing, test_payment, test_refunds,
-         test_cancel_one_ticket, test_my_bookings, test_waiting_list, test_bfs_and_dijkstra]
+         test_cancel_one_ticket, test_my_bookings, test_waiting_list, test_bfs_and_dijkstra,
+         test_earliest_bus_wins_a_tie]
 
 for test in tests:
     test()

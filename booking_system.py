@@ -13,6 +13,10 @@ def by_fare(bus):
     return (bus.fare, bus.departure)     # same fare: the earlier bus comes first
 
 
+def edge_time(edge):
+    return edge[1].departure             # edge is (next city, bus)
+
+
 class BookingSystem:
     def __init__(self):
         self.buses = []              # every bus, in the order it was added
@@ -223,7 +227,21 @@ class BookingSystem:
             if start not in graph:
                 graph[start] = []
             graph[start].append((bus.destination.lower(), bus))
+        # Earliest bus first in each city's list, so when two routes tie,
+        # BFS reaches the next city by the earliest bus.
+        for city in graph:
+            graph[city] = merge_sort(graph[city], edge_time)
         return graph
+
+    def direct_buses(self, source, destination):
+        """Every bus that hasn't left going straight from source to destination, earliest first."""
+        start = source.strip().lower()
+        goal = destination.strip().lower()
+        found = []
+        for next_city, bus in self.build_graph().get(start, []):
+            if next_city == goal:
+                found.append(bus)
+        return found
 
     def make_path(self, came_from, start, goal):
         """Walks back from the goal to the start, then reverses the list."""

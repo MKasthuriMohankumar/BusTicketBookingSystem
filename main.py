@@ -222,6 +222,13 @@ def plan_route(system):
     if len(fewest) == 0:
         print("No route found, even with changes.")
         return
+    print(f"\nBuses needed: {len(fewest)}")
+    first_leg = fewest[0]
+    direct = system.direct_buses(first_leg.source, first_leg.destination)
+    print(f"Direct buses for the first leg, {first_leg.source} -> {first_leg.destination}:")
+    for i in range(len(direct)):
+        print(f"  {i + 1}. {direct[i]}")
+
     cheapest, total = system.cheapest_route(source, destination)
     fewest_total = 0
     for bus in fewest:
