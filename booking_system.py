@@ -13,6 +13,10 @@ def by_fare(bus):
     return (bus.fare, bus.departure)     # same fare: the earlier bus comes first
 
 
+PRIORITY_MESSAGE = ("Row 1 is for priority passengers (elderly, pregnant or differently abled). "
+                    "Please choose another seat")
+
+
 def edge_time(edge):
     return edge[1].departure             # edge is (next city, bus)
 
@@ -84,6 +88,12 @@ class BookingSystem:
 
     # ---------- Booking and payment ----------
 
+    def check_priority(self, bus, seats, passengers):
+        """Raises an error if any passenger may not sit in their priority seat."""
+        for i in range(len(seats)):
+            if not bus.can_sit(seats[i], passengers[i]):
+                raise ValueError(PRIORITY_MESSAGE)
+
     def book(self, bus, seats, passengers):
         """All or nothing: books every seat, or none of them. The booking waits for payment."""
         if bus.has_departed():
@@ -92,11 +102,12 @@ class BookingSystem:
             raise ValueError("No seats picked")
         if len(seats) != len(passengers):
             raise ValueError("Each seat needs one passenger")
+        self.check_priority(bus, seats, passengers)   # before any seat is booked
 
         booked = Stack()             # the seats booked so far, so they can be undone
         try:
-            for seat in seats:
-                booked.push(bus.book_seat(seat))
+            for i in range(len(seats)):
+                booked.push(bus.book_seat(seats[i], passengers[i].gender))
         except ValueError:
             while not booked.is_empty():          # undo, newest first
                 bus.free_seat(booked.pop())
@@ -210,7 +221,10 @@ class BookingSystem:
         for seat in seats:
             if bus.waiting_list.is_empty() or bus.has_departed():
                 return
-            passenger = bus.waiting_list.dequeue()
+            passenger = bus.waiting_list.head.value      # look at the first person, without removing them
+            if not bus.can_sit(seat, passenger):
+                continue                                 # a priority seat they may not have: leave it free
+            bus.waiting_list.dequeue()
             self.book(bus, [seat], [passenger])
 
     # ---------- Route planning (graph) ----------

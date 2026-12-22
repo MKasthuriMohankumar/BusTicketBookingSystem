@@ -60,8 +60,11 @@ def ask_passenger():
         age = ask_number("Age: ", 1, 120)
         gender = ask_choice("Gender (Male/Female/Other): ", ["Male", "Female", "Other"])
         phone = ask_text("Phone (10 digits): ")
+        needs_priority = False
+        if age < 60:                 # 60 or older is priority anyway, so don't ask
+            needs_priority = ask_yes_no("Pregnant, elderly or differently abled?")
         try:
-            return Passenger(name, age, gender, phone)
+            return Passenger(name, age, gender, phone, needs_priority)
         except ValueError as error:
             print("Sorry:", error, "- please enter the details again.")
 
@@ -97,6 +100,8 @@ def search_and_book(system):
     for seat in seats:
         print("\nPassenger for seat " + seat)
         passengers.append(ask_passenger())
+    # Row 1 rule. If it fails, the menu shows the error and the customer starts the booking again.
+    system.check_priority(bus, seats, passengers)
 
     print("\n--- Booking summary ---")
     print(bus)

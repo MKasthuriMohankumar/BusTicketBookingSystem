@@ -1,5 +1,7 @@
 # Tests. Run with: py test_project.py
 
+import contextlib
+import io
 import random
 from datetime import datetime, timedelta
 from data_structures import Stack, Queue, MinHeap, merge_sort
@@ -24,11 +26,11 @@ def make_bus(number, source="Chennai", destination="Madurai", time="21:00", fare
 
 
 def asha():
-    return Passenger("Asha", 18, "Female", "9686525475")
+    return Passenger("Asha", 18, "Female", "9686525475", False)
 
 
 def hari():
-    return Passenger("Hari", 30, "male", "9123456780")
+    return Passenger("Hari", 30, "male", "9123456780", False)
 
 
 # ---------- Data structures ----------
@@ -77,10 +79,10 @@ def test_merge_sort():
 
 def test_passenger_checks():
     assert hari().gender == "Male"
-    assert raises_error(Passenger, "  ", 20, "Male", "9123456780")
-    assert raises_error(Passenger, "Ravi", 0, "Male", "9123456780")
-    assert raises_error(Passenger, "Ravi", 20, "M", "9123456780")
-    assert raises_error(Passenger, "Ravi", 20, "Male", "98abc65475")
+    assert raises_error(Passenger, "  ", 20, "Male", "9123456780", False)
+    assert raises_error(Passenger, "Ravi", 0, "Male", "9123456780", False)
+    assert raises_error(Passenger, "Ravi", 20, "M", "9123456780", False)
+    assert raises_error(Passenger, "Ravi", 20, "Male", "98abc65475", False)
 
 
 def test_bus_checks():
@@ -97,8 +99,8 @@ def test_seats():
     bus = make_bus("TN01", rows=12, seats=4)
     assert bus.seat_to_index(" 3b ") == (2, 1)
     assert bus.index_to_seat(11, 3) == "12D"
-    assert bus.book_seat("1a") == "1A"
-    assert raises_error(bus.book_seat, "1A")     # already booked
+    assert bus.book_seat("1a", "Female") == "1A"
+    assert raises_error(bus.book_seat, "1A", "Male")     # already booked
     for bad in ["", "A", "B3", "0A", "13A", "1E"]:
         assert raises_error(bus.seat_to_index, bad)
     bus.free_seat("1A")
@@ -164,7 +166,7 @@ def test_refunds():
     system.add_bus(bus)
     for hours, expected in [(48, 1300), (10, 650), (3, 0)]:
         bus.departure = datetime.now() + timedelta(hours=hours)
-        booking = system.book(bus, ["1A", "1B"], [asha(), hari()])
+        booking = system.book(bus, ["2A", "2B"], [asha(), hari()])   # row 2: row 1 is priority on 3 rows
         system.pay(booking.id, "UPI", True)
         assert system.cancel_booking(booking.id) == expected
         assert booking.status == "CANCELLED" and bus.free_seats == 6
@@ -218,8 +220,8 @@ def test_waiting_list():
     system = BookingSystem()
     bus = make_bus("TN01", rows=1, seats=2)
     system.add_bus(bus)
-    one = Passenger("Wait One", 25, "Other", "9000000101")
-    two = Passenger("Wait Two", 26, "Female", "9000000102")
+    one = Passenger("Wait One", 25, "Other", "9000000101", False)
+    two = Passenger("Wait Two", 26, "Female", "9000000102", False)
     assert raises_error(system.join_waiting_list, bus, one)    # bus isn't full yet
 
     booking = system.book(bus, ["1A", "1B"], [asha(), hari()])
@@ -234,6 +236,100 @@ def test_waiting_list():
     system.pay(offered.id, "UPI", False)                       # Wait One doesn't pay...
     assert system.my_bookings("9000000102")[0].tickets[0].seat == "1B"   # ...so Wait Two gets it
     assert bus.waiting_list.is_empty()
+
+
+def test_waiting_list_skips_a_priority_seat():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=1)                    # seats 1A (priority), 2A, 3A
+    system.add_bus(bus)
+    elder = Passenger("Lakshmi", 65, "Female", "9000000201", False)
+    booking = system.book(bus, ["1A", "2A"], [elder, asha()])
+    system.pay(booking.id, "UPI", True)
+    system.pay(system.book(bus, ["3A"], [hari()]).id, "UPI", True)
+    system.join_waiting_list(bus, Passenger("Wait One", 25, "Other", "9000000101", False))
+    system.cancel_booking(booking.id)                          # frees 1A and 2A
+    offered = system.my_bookings("9000000101")[0]
+    assert offered.tickets[0].seat == "2A"                     # 1A isn't offered: 2A is free
+    assert bus.is_free("1A")
+
+
+# ---------- Priority seats and the seat map ----------
+
+def test_priority_passengers():
+    assert Passenger("Lakshmi", 65, "Female", "9000000201", False).priority    # 60 or older
+    assert Passenger("Divya", 30, "Female", "9000000202", True).priority       # answered yes
+    assert not asha().priority
+
+
+def test_elderly_can_book_priority_seat():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=2)
+    system.add_bus(bus)
+    system.book(bus, ["1A"], [Passenger("Lakshmi", 65, "Female", "9000000201", False)])
+    assert not bus.is_free("1A")
+
+
+def test_yes_answer_can_book_priority_seat():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=2)
+    system.add_bus(bus)
+    system.book(bus, ["1A"], [Passenger("Divya", 30, "Female", "9000000202", True)])
+    assert not bus.is_free("1A")
+
+
+def test_non_priority_refused_while_other_seats_free():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=2)
+    system.add_bus(bus)
+    assert raises_error(system.book, bus, ["2A", "1A"], [asha(), hari()])   # Hari may not have 1A
+    assert bus.free_seats == 6                                 # nothing was booked, not even 2A
+    for row in range(3):
+        for col in range(2):
+            assert bus.seats[row][col] is None
+
+
+def test_non_priority_can_book_when_bus_is_otherwise_full():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=2)
+    system.add_bus(bus)
+    system.book(bus, ["2A", "2B", "3A", "3B"], [asha(), asha(), asha(), asha()])
+    system.book(bus, ["1A"], [hari()])                         # no other seat is free
+    assert not bus.is_free("1A")
+
+
+def test_small_bus_has_no_priority_row():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=1, seats=2)
+    system.add_bus(bus)
+    assert not bus.has_priority_row() and not bus.is_priority_seat("1A")
+    system.book(bus, ["1A"], [hari()])                         # allowed: no priority row
+
+
+def test_seat_stores_gender():
+    system = BookingSystem()
+    bus = make_bus("TN01")
+    system.add_bus(bus)
+    booking = system.book(bus, ["1A", "1B"], [asha(), hari()])
+    assert bus.seats[0][0] == "F" and bus.seats[0][1] == "M"
+    system.pay(booking.id, "UPI", True)
+    system.cancel_booking(booking.id)
+    assert bus.seats[0][0] is None and bus.seats[0][1] is None
+
+
+def test_show_seats():
+    system = BookingSystem()
+    bus = make_bus("TN01", rows=3, seats=4)
+    system.add_bus(bus)
+    system.book(bus, ["1A"], [Passenger("Lakshmi", 65, "Female", "9000000201", False)])
+    system.book(bus, ["2C"], [hari()])
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):                  # catch what show_seats prints
+        bus.show_seats()
+    lines = printed.getvalue().split("\n")
+    assert lines[0] == "       A   B     C   D"
+    assert lines[1] == " 1    [F] [P]   [P] [P]"                # aisle between B and C
+    assert lines[2] == " 2    [ ] [ ]   [M] [ ]"
+    assert "[P] priority (free)" in lines[4]                   # the legend
 
 
 # ---------- Route planning ----------
@@ -268,8 +364,12 @@ def test_earliest_bus_wins_a_tie():
 tests = [test_stack, test_queue, test_heap_gives_smallest_first, test_merge_sort,
          test_passenger_checks, test_bus_checks, test_seats, test_search_sorts_by_time_and_fare,
          test_cheapest_buses, test_booking_is_all_or_nothing, test_payment, test_refunds,
-         test_gst, test_cancel_one_ticket, test_my_bookings, test_waiting_list, test_bfs_and_dijkstra,
-         test_earliest_bus_wins_a_tie]
+         test_gst, test_cancel_one_ticket, test_my_bookings, test_waiting_list,
+         test_waiting_list_skips_a_priority_seat, test_priority_passengers,
+         test_elderly_can_book_priority_seat, test_yes_answer_can_book_priority_seat,
+         test_non_priority_refused_while_other_seats_free,
+         test_non_priority_can_book_when_bus_is_otherwise_full, test_small_bus_has_no_priority_row,
+         test_seat_stores_gender, test_show_seats, test_bfs_and_dijkstra, test_earliest_bus_wins_a_tie]
 
 for test in tests:
     test()

@@ -1,2 +1,20 @@
+# Python
 __pycache__/
+*.pyc
 .pytest_cache/
+
+# Virtual environments (if you ever create one)
+venv/
+.venv/
+
+# Secrets (never commit passwords or keys)
+.env
+
+# Editor and Claude Code personal settings
+.vscode/
+.claude/settings.local.json
+
+# Windows / Mac system files
+Thumbs.db
+desktop.ini
+.DS_Store

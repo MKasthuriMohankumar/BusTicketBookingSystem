@@ -17,7 +17,7 @@ def parse_date(text):
 
 
 class Passenger:
-    def __init__(self, name, age, gender, phone):
+    def __init__(self, name, age, gender, phone, needs_priority):
         name = name.strip()
         gender = gender.strip().capitalize()
         phone = phone.strip()
@@ -33,6 +33,8 @@ class Passenger:
         self.age = age
         self.gender = gender
         self.phone = phone
+        # Only yes/no is kept, never the reason (pregnant, elderly or differently abled), as that is private.
+        self.priority = age >= 60 or needs_priority
 
     def __str__(self):
         return f"{self.name} | Age: {self.age} | {self.gender} | Phone: {self.phone}"
@@ -75,11 +77,11 @@ class Bus:
         self.seats_per_row = seats_per_row
         self.bus_type = bus_type
 
-        # 2D list: seats[row][column]. False = free, True = booked.
-        # The loop makes a new list for each row. [[False] * n] * rows would share one row.
+        # 2D list: seats[row][column]. None = free, or "M" / "F" / "O" = the passenger's gender.
+        # The loop makes a new list for each row. [[None] * n] * rows would share one row.
         self.seats = []
         for row in range(rows):
-            self.seats.append([False] * seats_per_row)
+            self.seats.append([None] * seats_per_row)
         self.free_seats = rows * seats_per_row
         self.waiting_list = Queue()          # people waiting while the bus is full
 
@@ -103,36 +105,74 @@ class Bus:
 
     def is_free(self, label):
         row, col = self.seat_to_index(label)
-        return not self.seats[row][col]
+        return self.seats[row][col] is None
 
-    def book_seat(self, label):
+    def book_seat(self, label, gender):
         row, col = self.seat_to_index(label)
         seat = self.index_to_seat(row, col)       # tidy label, e.g. " 3b " -> "3B"
-        if self.seats[row][col]:
+        if self.seats[row][col] is not None:
             raise ValueError("Seat " + seat + " is already booked")
-        self.seats[row][col] = True
+        self.seats[row][col] = gender.strip()[0].upper()   # "Male" -> "M", "Female" -> "F", "Other" -> "O"
         self.free_seats -= 1
         return seat
 
     def free_seat(self, label):
         row, col = self.seat_to_index(label)
-        if self.seats[row][col]:
-            self.seats[row][col] = False
+        if self.seats[row][col] is not None:
+            self.seats[row][col] = None
             self.free_seats += 1
 
-    def show_seats(self):
-        letters = ""
-        for col in range(self.seats_per_row):
-            letters += "  " + chr(ord("A") + col) + " "
-        print("    " + letters)
-        for row in range(self.rows):
-            line = str(row + 1).rjust(2) + "  "
+    # ---------- Priority seats (row 1) ----------
+
+    def has_priority_row(self):
+        return self.rows >= 3                     # small buses have no priority row
+
+    def is_priority_seat(self, label):
+        row, col = self.seat_to_index(label)
+        return self.has_priority_row() and row == 0
+
+    def free_normal_seats(self):
+        """Free seats that are not in the priority row."""
+        first_row = 0
+        if self.has_priority_row():
+            first_row = 1                         # skip row 1
+        count = 0
+        for row in range(first_row, self.rows):
             for col in range(self.seats_per_row):
-                if self.seats[row][col]:
-                    line += "[X] "
-                else:
-                    line += "[ ] "
+                if self.seats[row][col] is None:
+                    count += 1
+        return count
+
+    def can_sit(self, label, passenger):
+        """Row 1 is for priority passengers, unless every other seat is already taken."""
+        if passenger.priority or not self.is_priority_seat(label):
+            return True
+        return self.free_normal_seats() == 0
+
+    def show_seats(self):
+        half = self.seats_per_row // 2            # the aisle comes after this many seats
+        header = "     "                          # as wide as the row number part below
+        for col in range(self.seats_per_row):
+            if col == half and col > 0:
+                header += "  "                    # aisle
+            header += "  " + chr(ord("A") + col) + " "
+        print(header.rstrip())
+        for row in range(self.rows):
+            line = str(row + 1).rjust(2) + "   "
+            for col in range(self.seats_per_row):
+                if col == half and col > 0:
+                    line += "  "                  # aisle
+                mark = self.seats[row][col]       # "M", "F", "O" or None
+                if mark is None and self.has_priority_row() and row == 0:
+                    mark = "P"                    # free priority seat
+                elif mark is None:
+                    mark = " "                    # free seat
+                line += " [" + mark + "]"
             print(line)
+        if self.has_priority_row():
+            print("[ ] free   [P] priority (free)   [M] male   [F] female   [O] other")
+        else:
+            print("[ ] free   [M] male   [F] female   [O] other")
 
     def __str__(self):
         when = self.departure.strftime("%d %b %Y, %H:%M")
