@@ -41,13 +41,14 @@ upi
 y
 ```
 
-**Expect:** TN01 and TN03 (₹650) are listed before TN02 (₹800). `u` removes 10D. The e-ticket shows 2A and 2B, ₹1300.
+**Expect:** TN01 and TN03 (₹650) are listed before TN02 (₹800). `u` removes 10D. The e-ticket shows 2A and 2B: Fare ₹1300.00, CGST 2.5% ₹32.50, SGST 2.5% ₹32.50, Total paid ₹1365.00.
 
 **Say:**
 - The search uses a dictionary keyed by (from, to, date), so finding the route is O(1). Only its buses are sorted, with my own merge sort.
 - TN01 and TN03 have the same fare, so the earlier bus comes first.
 - Undo is a stack: the last seat picked is the first removed.
 - Payment is simulated. The program never asks for card or UPI details.
+- TN01 is AC, so 5% GST is added, shown as CGST 2.5% + SGST 2.5%. Non-AC buses have no GST. (Simplified: real interstate trips use IGST.)
 
 ## 2. Fewest buses or cheapest?
 
@@ -137,7 +138,7 @@ upi
 y
 ```
 
-**Expect:** Position 1 on the list. Refund ₹120 (100%). Booking BKG5003 is `PENDING_PAYMENT` for seat 1B, then an e-ticket.
+**Expect:** Position 1 on the list. Refund ₹120.00 (100%, TN06 is Non-AC so there is no GST). Booking BKG5003 is `PENDING_PAYMENT` for seat 1B, then an e-ticket.
 
 **Say:**
 - The waiting list is a queue built on a linked list: first come, first served.

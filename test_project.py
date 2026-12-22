@@ -18,8 +18,9 @@ def raises_error(function, *args):
     return False
 
 
-def make_bus(number, source="Chennai", destination="Madurai", time="21:00", fare=650, rows=2, seats=2):
-    return Bus(number, source, destination, FUTURE, time, fare, rows, seats)
+def make_bus(number, source="Chennai", destination="Madurai", time="21:00", fare=650, rows=2, seats=2,
+             bus_type="Non-AC"):
+    return Bus(number, source, destination, FUTURE, time, fare, rows, seats, bus_type)
 
 
 def asha():
@@ -83,10 +84,13 @@ def test_passenger_checks():
 
 
 def test_bus_checks():
-    assert raises_error(Bus, "TN01", "Chennai", "chennai", FUTURE, "21:00", 650, 2, 2)
-    assert raises_error(Bus, "TN01", "Chennai", "Madurai", "31-02-2099", "21:00", 650, 2, 2)
-    assert raises_error(Bus, "TN01", "Chennai", "Madurai", FUTURE, "25:00", 650, 2, 2)
-    assert raises_error(Bus, "TN01", "Chennai", "Madurai", FUTURE, "21:00", 650, 2, 30)
+    assert raises_error(Bus, "TN01", "Chennai", "chennai", FUTURE, "21:00", 650, 2, 2, "AC")
+    assert raises_error(Bus, "TN01", "Chennai", "Madurai", "31-02-2099", "21:00", 650, 2, 2, "AC")
+    assert raises_error(Bus, "TN01", "Chennai", "Madurai", FUTURE, "25:00", 650, 2, 2, "AC")
+    assert raises_error(Bus, "TN01", "Chennai", "Madurai", FUTURE, "21:00", 650, 2, 30, "AC")
+    assert raises_error(Bus, "TN01", "Chennai", "Madurai", FUTURE, "21:00", 650, 2, 2, "Sleeper")
+    assert make_bus("TN01", bus_type="ac").bus_type == "AC"
+    assert make_bus("TN01", bus_type=" NON-AC ").bus_type == "Non-AC"
 
 
 def test_seats():
@@ -165,6 +169,24 @@ def test_refunds():
         assert system.cancel_booking(booking.id) == expected
         assert booking.status == "CANCELLED" and bus.free_seats == 6
     assert raises_error(system.cancel_booking, booking.id)     # already cancelled
+
+
+def test_gst():
+    system = BookingSystem()
+    ac = make_bus("TN01", bus_type="AC")
+    non_ac = make_bus("TN02", bus_type="Non-AC")
+    system.add_bus(ac)
+    system.add_bus(non_ac)
+
+    booking = system.book(ac, ["1A"], [asha()])
+    assert booking.tickets[0].gst == 32.5                      # 5% of 650
+    assert booking.total_gst() == 32.5 and booking.total_fare() == 682.5
+    payment = system.pay(booking.id, "UPI", True)
+    assert payment.amount == 682.5                             # payment includes GST
+    assert system.cancel_booking(booking.id) == 682.5          # 100% refund includes GST
+
+    plain = system.book(non_ac, ["1A"], [hari()])
+    assert plain.tickets[0].gst == 0 and plain.total_fare() == 650
 
 
 def test_cancel_one_ticket():
@@ -246,7 +268,7 @@ def test_earliest_bus_wins_a_tie():
 tests = [test_stack, test_queue, test_heap_gives_smallest_first, test_merge_sort,
          test_passenger_checks, test_bus_checks, test_seats, test_search_sorts_by_time_and_fare,
          test_cheapest_buses, test_booking_is_all_or_nothing, test_payment, test_refunds,
-         test_cancel_one_ticket, test_my_bookings, test_waiting_list, test_bfs_and_dijkstra,
+         test_gst, test_cancel_one_ticket, test_my_bookings, test_waiting_list, test_bfs_and_dijkstra,
          test_earliest_bus_wins_a_tie]
 
 for test in tests:

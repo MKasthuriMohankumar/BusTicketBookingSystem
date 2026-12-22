@@ -5,6 +5,8 @@ from data_structures import Queue
 
 DATE_FORMAT = "%d-%m-%Y"                         # e.g. 25-12-2026
 PAYMENT_METHODS = ["UPI", "Card", "Net Banking"]
+GST_RATES = {"AC": 5, "Non-AC": 0}               # GST in percent for each bus type
+# Simplification: every trip is split as CGST + SGST; real interstate trips use IGST 5% instead.
 
 
 def parse_date(text):
@@ -37,7 +39,7 @@ class Passenger:
 
 
 class Bus:
-    def __init__(self, number, source, destination, date, time, fare, rows, seats_per_row):
+    def __init__(self, number, source, destination, date, time, fare, rows, seats_per_row, bus_type):
         number = number.strip().upper()
         source = source.strip()
         destination = destination.strip()
@@ -53,6 +55,13 @@ class Bus:
             raise ValueError("Rows and seats per row must be at least 1")
         if seats_per_row > 26:
             raise ValueError("Seats per row cannot be more than 26 (A to Z)")
+        bus_type = bus_type.strip().lower()
+        if bus_type == "ac":
+            bus_type = "AC"
+        elif bus_type == "non-ac":
+            bus_type = "Non-AC"
+        else:
+            raise ValueError("Bus type must be AC or Non-AC")
         try:
             self.departure = datetime.strptime(date.strip() + " " + time.strip(), DATE_FORMAT + " %H:%M")
         except ValueError:
@@ -64,6 +73,7 @@ class Bus:
         self.fare = fare
         self.rows = rows
         self.seats_per_row = seats_per_row
+        self.bus_type = bus_type
 
         # 2D list: seats[row][column]. False = free, True = booked.
         # The loop makes a new list for each row. [[False] * n] * rows would share one row.
@@ -126,7 +136,7 @@ class Bus:
 
     def __str__(self):
         when = self.departure.strftime("%d %b %Y, %H:%M")
-        return (f"Bus {self.number} | {self.source} -> {self.destination} | Departs: {when} | "
+        return (f"Bus {self.number} ({self.bus_type}) | {self.source} -> {self.destination} | Departs: {when} | "
                 f"Fare: {self.fare} | Available: {self.free_seats}/{self.rows * self.seats_per_row}")
 
 
@@ -140,6 +150,7 @@ class Ticket:
         self.bus = bus
         self.seat = seat
         self.fare = bus.fare         # the price paid, even if the bus fare changes later
+        self.gst = round(self.fare * GST_RATES[bus.bus_type] / 100, 2)   # GST on this ticket
         self.status = "CONFIRMED"
         self.refund = 0
         self.booking = None          # set by Booking
@@ -148,7 +159,7 @@ class Ticket:
         if self.status == "CANCELLED":
             raise ValueError("Ticket " + self.id + " is already cancelled")
         self.status = "CANCELLED"
-        self.refund = self.fare * refund_percent // 100
+        self.refund = round((self.fare + self.gst) * refund_percent / 100, 2)   # GST is refunded too
 
     def __str__(self):
         return (f"{self.id} | {self.passenger.name} | {self.bus.number} {self.bus.source} -> "
@@ -183,10 +194,17 @@ class Booking:
         self.status = new_status
 
     def total_fare(self):
+        """Fare + GST for all tickets."""
         total = 0
         for ticket in self.tickets:
-            total += ticket.fare
-        return total
+            total += ticket.fare + ticket.gst
+        return round(total, 2)
+
+    def total_gst(self):
+        total = 0
+        for ticket in self.tickets:
+            total += ticket.gst
+        return round(total, 2)
 
     def active_tickets(self):
         active = []
@@ -196,7 +214,7 @@ class Booking:
         return active
 
     def __str__(self):
-        text = f"{self.id} | {len(self.tickets)} ticket(s) | Total: ₹{self.total_fare()} | {self.status}"
+        text = f"{self.id} | {len(self.tickets)} ticket(s) | Total: ₹{self.total_fare():.2f} | {self.status}"
         for ticket in self.tickets:
             text += "\n  " + str(ticket)
         return text
@@ -245,6 +263,16 @@ def format_e_ticket(booking):
         text += (t.id.ljust(9) + t.seat.ljust(6) + p.name.ljust(name_width) + str(p.age).ljust(5)
                  + p.gender.ljust(8) + ("₹" + str(t.fare)).ljust(6) + t.status + "\n")
     text += line + "\n"
-    text += "Total paid    : ₹" + str(booking.payment.amount) + "\n"
+    gst = booking.total_gst()
+    text += f"Fare          : ₹{booking.total_fare() - gst:.2f}\n"
+    if gst > 0:
+        half_rate = GST_RATES[bus.bus_type] / 2           # 5% -> 2.5% each
+        cgst = round(gst / 2, 2)
+        sgst = round(gst - cgst, 2)                       # so CGST + SGST always add up to the GST
+        text += f"CGST {half_rate}%     : ₹{cgst:.2f}\n"
+        text += f"SGST {half_rate}%     : ₹{sgst:.2f}\n"
+    else:
+        text += "GST           : Nil (" + bus.bus_type + ")\n"
+    text += f"Total paid    : ₹{booking.payment.amount:.2f}\n"
     text += "=" * len(line)
     return text

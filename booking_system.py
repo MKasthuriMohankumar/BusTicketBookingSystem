@@ -72,7 +72,7 @@ class BookingSystem:
 
     def cheapest_buses(self, k):
         """The k cheapest buses that haven't left, using my heap."""
-        heap = MinHeap()
+        heap = MinHeap()             # ranked by base fare, without GST
         for bus in self.buses:
             if not bus.has_departed():
                 heap.push(by_fare(bus), bus)
@@ -165,10 +165,10 @@ class BookingSystem:
         for ticket in booking.active_tickets():
             ticket.cancel(percent)
             booking.bus.free_seat(ticket.seat)
-            refund += ticket.refund
+            refund += ticket.refund              # includes GST (see Ticket.cancel)
             freed.append(ticket.seat)
         self.offer_seats(booking.bus, freed)
-        return refund
+        return round(refund, 2)
 
     def cancel_ticket(self, ticket_id):
         ticket = self.get_ticket(ticket_id)
@@ -295,7 +295,7 @@ class BookingSystem:
             if city == goal:
                 return self.make_path(came_from, start, goal), total
             for next_city, bus in graph.get(city, []):
-                new_total = total + bus.fare
+                new_total = total + bus.fare     # base fare, without GST
                 if next_city not in best or new_total < best[next_city]:
                     best[next_city] = new_total
                     came_from[next_city] = (city, bus)

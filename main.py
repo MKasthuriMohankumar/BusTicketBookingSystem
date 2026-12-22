@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timedelta
 from booking_system import BookingSystem
 from data_structures import Stack
-from models import Bus, Passenger, PAYMENT_METHODS, format_e_ticket, parse_date
+from models import Bus, Passenger, PAYMENT_METHODS, GST_RATES, format_e_ticket, parse_date
 
 ADMIN_PIN = "1234"       # demo only: anyone who reads this file can see it, so it isn't real security
 
@@ -102,7 +102,11 @@ def search_and_book(system):
     print(bus)
     for i in range(len(seats)):
         print(f"  Seat {seats[i]}: {passengers[i]}")
-    print(f"Total: ₹{bus.fare * len(seats)}")
+    fare = bus.fare * len(seats)
+    gst = round(bus.fare * GST_RATES[bus.bus_type] / 100, 2) * len(seats)   # same as each ticket's GST
+    print(f"Fare : ₹{fare:.2f}")
+    print(f"GST  : ₹{gst:.2f} ({GST_RATES[bus.bus_type]}%, {bus.bus_type})")
+    print(f"Total: ₹{fare + gst:.2f}")
     if not ask_yes_no("Book these seats?"):
         print("Nothing was booked.")
         return
@@ -141,7 +145,7 @@ def pick_seats(bus):
 
 def pay_for(system, booking):
     """Simulated: only the method name is asked for, never card or UPI details."""
-    print(f"To pay: ₹{booking.total_fare()}")
+    print(f"To pay: ₹{booking.total_fare():.2f}")
     method = ask_choice("Pay by (UPI/Card/Net Banking): ", PAYMENT_METHODS)
     confirm = ask_yes_no("Confirm payment?")
     payment = system.pay(booking.id, method, confirm)
@@ -188,7 +192,7 @@ def cancel_booking(system):
     percent = system.refund_percent(booking.bus)
     if ask_yes_no(f"Cancel the whole booking? The refund is {percent}%"):
         refund = system.cancel_booking(booking.id)
-        print(f"Booking cancelled. Refund: ₹{refund}")
+        print(f"Booking cancelled. Refund: ₹{refund:.2f}")
 
 
 def cancel_ticket(system):
@@ -197,7 +201,7 @@ def cancel_ticket(system):
     percent = system.refund_percent(ticket.bus)
     if ask_yes_no(f"Cancel this ticket? The refund is {percent}%"):
         system.cancel_ticket(ticket.id)
-        print(f"Ticket cancelled. Refund: ₹{ticket.refund}")
+        print(f"Ticket cancelled. Refund: ₹{ticket.refund:.2f}")
 
 
 def leave_waiting_list(system):
@@ -252,7 +256,8 @@ def add_bus(system):
     bus = Bus(ask_text("Bus number: "), ask_text("From: "), ask_text("To: "),
               ask_date("Date (DD-MM-YYYY): "), ask_text("Time (HH:MM): "),
               ask_number("Fare: ", 0, 100000), ask_number("Rows: ", 1, 50),
-              ask_number("Seats per row: ", 1, 26))
+              ask_number("Seats per row: ", 1, 26),
+              ask_choice("Bus type (AC/Non-AC): ", ["AC", "Non-AC"]))
     if bus.has_departed():
         raise ValueError("The departure time is in the past")
     system.add_bus(bus)
@@ -347,15 +352,15 @@ def load_sample_data(system):
     day2 = (datetime.now() + timedelta(days=2)).strftime("%d-%m-%Y")
     day3 = (datetime.now() + timedelta(days=3)).strftime("%d-%m-%Y")
     soon = datetime.now() + timedelta(hours=12)       # always in the 50% refund band
-    system.add_bus(Bus("TN01", "Chennai", "Madurai", day2, "21:00", 650, 10, 4))
-    system.add_bus(Bus("TN02", "Chennai", "Madurai", day2, "06:30", 800, 10, 4))
-    system.add_bus(Bus("TN03", "Chennai", "Madurai", day2, "23:00", 650, 10, 4))   # same fare as TN01
-    system.add_bus(Bus("TN04", "Chennai", "Coimbatore", day2, "22:30", 750, 12, 4))
-    system.add_bus(Bus("TN05", "Madurai", "Chennai", day3, "20:00", 650, 10, 4))
-    system.add_bus(Bus("TN06", "Salem", "Erode", day2, "08:00", 120, 1, 2))        # only 2 seats
-    system.add_bus(Bus("TN21", "Chennai", "Trichy", day2, "07:00", 300, 10, 4))    # Chennai -> Trichy -> Madurai
-    system.add_bus(Bus("TN22", "Trichy", "Madurai", day2, "16:00", 250, 10, 4))    # costs 550 in total
-    system.add_bus(Bus("TN30", "Bengaluru", "Chennai", soon.strftime("%d-%m-%Y"), soon.strftime("%H:%M"), 750, 10, 4))
+    system.add_bus(Bus("TN01", "Chennai", "Madurai", day2, "21:00", 650, 10, 4, "AC"))
+    system.add_bus(Bus("TN02", "Chennai", "Madurai", day2, "06:30", 800, 10, 4, "AC"))
+    system.add_bus(Bus("TN03", "Chennai", "Madurai", day2, "23:00", 650, 10, 4, "Non-AC"))   # same fare as TN01
+    system.add_bus(Bus("TN04", "Chennai", "Coimbatore", day2, "22:30", 750, 12, 4, "AC"))
+    system.add_bus(Bus("TN05", "Madurai", "Chennai", day3, "20:00", 650, 10, 4, "Non-AC"))
+    system.add_bus(Bus("TN06", "Salem", "Erode", day2, "08:00", 120, 1, 2, "Non-AC"))        # only 2 seats
+    system.add_bus(Bus("TN21", "Chennai", "Trichy", day2, "07:00", 300, 10, 4, "Non-AC"))    # Chennai -> Trichy -> Madurai
+    system.add_bus(Bus("TN22", "Trichy", "Madurai", day2, "16:00", 250, 10, 4, "Non-AC"))    # costs 550 in total
+    system.add_bus(Bus("TN30", "Bengaluru", "Chennai", soon.strftime("%d-%m-%Y"), soon.strftime("%H:%M"), 750, 10, 4, "AC"))
 
 
 def main():
